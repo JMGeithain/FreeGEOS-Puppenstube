@@ -5,7 +5,8 @@
  *
  *  Der Text kommt aus gtext.goh. PageRun() geht ihn Zeile fuer Zeile
  *  durch, misst und zeichnet. Fenster und Drucker benutzen denselben
- *  Code; im Fenster ist die Seite auf 3/4 verkleinert.
+ *  Code und denselben Umbruch. Im Fenster steht die Seite in Druckgroesse,
+ *  nur ohne den aeussersten Rand, und in der Systemschrift von GEOS.
  *
  *  Alles laeuft im Prozess-Thread.
  *
@@ -39,6 +40,10 @@ static word   pageOfs[MAXPAGE];         /* Anfang jeder Seite im Text */
 static word   chapPage[NCHAPTER];       /* erste Seite jedes Kapitels */
 
 static GStateHandle pgs;                /* hierhin wird gezeichnet */
+static Boolean bkPrint;                 /* es wird gedruckt, siehe BookFont */
+static FontID  bkSysFont = FID_BERKELEY;    /* Systemschrift */
+/* Zeichenbreiten des Grundtextes in 1/16 Punkt: [0] normal, [1] fett */
+static byte   charW[2][256];
 static sword  flowX;                    /* linker Rand neben einem Bild */
 static sword  flowB;                    /* Unterkante des Bilds, 0 = keins */
 
@@ -47,12 +52,69 @@ static sword  flowB;                    /* Unterkante des Bilds, 0 = keins */
 /***********************************************************************
  *              Kleine Helfer
  ***********************************************************************/
+/***********************************************************************
+ *              BookFont
+ ***********************************************************************
+ * ZWECK:       Schrift einstellen: beim Drucken URW Sans, im Fenster die
+ *              Systemschrift (normalerweise Berkeley). Die ist Punkt fuer
+ *              Punkt gezeichnet und klein viel besser lesbar, auf Papier
+ *              und in Zwischengroessen aber stufig.
+ * PARAMETER:   size  Groesse in Punkt
+ *              bold  fett
+ * VORGEHEN:    Berkeley gibt es in 9, 10, 12, 14 und 18 Punkt. Weil sie
+ *              breiter laeuft, steht im Fenster die naechstkleinere.
+ ***********************************************************************/
 static void
 BookFont(word size, Boolean bold)
 {
-    GrSetFont(pgs, FID_DTC_URW_SANS, MakeWWFixed(size));
+    if (!bkPrint) size = size >= 20 ? 18 : size >= 12 ? 12 : 9;
+    GrSetFont(pgs, bkPrint ? FID_DTC_URW_SANS : bkSysFont, MakeWWFixed(size));
     if (bold) GrSetTextStyle(pgs, TS_BOLD, 0);
     else GrSetTextStyle(pgs, 0, TS_BOLD);
+}
+
+/***********************************************************************
+ *              MeasureFonts
+ ***********************************************************************
+ * ZWECK:       Zeichenbreiten fuer den Umbruch in charW[] eintragen: je
+ *              Zeichen die groessere aus Druck- und Bildschirmschrift.
+ *              So passt jede Zeile in beiden, und die Seiten im Fenster
+ *              sind dieselben wie auf dem Papier.
+ * AUFGERUFEN:  UpdateBook; pgs ist ein GState zum Messen
+ * VORGEHEN:    16 gleiche Zeichen zusammen sind so viele Punkt breit wie
+ *              eines in 1/16 Punkt.
+ ***********************************************************************/
+static void
+MeasureFonts(void)
+{
+    char  t[16];
+    word  bold, pass, c, w;
+
+    memset(charW, 0, sizeof(charW));
+    for (bold = 0; bold < 2; bold++) {
+        for (pass = 0; pass < 2; pass++) {
+            bkPrint = (pass != 0);
+            BookFont(TEXT_PT, bold);
+            for (c = ' '; c < 256; c++) {
+                memset(t, c, sizeof(t));
+                w = GrTextWidth(pgs, t, sizeof(t));
+                if (w > 255) w = 255;
+                if (w > charW[bold][c]) charW[bold][c] = (byte) w;
+            }
+        }
+    }
+    bkPrint = FALSE;
+}
+
+/* Breite eines Stuecks Grundtext in Punkt nach charW[] */
+static sword
+FlowWidth(const char *s, word n, Boolean bold)
+{
+    const byte *cw = charW[bold ? 1 : 0];       /* TRUE ist in GEOS -1 */
+    word w = 0;
+
+    while (n--) w += cw[(byte) *s++];
+    return (sword) ((w + 15) >> 4);
 }
 
 static void
@@ -65,15 +127,17 @@ TextRGB(byte r, byte g, byte b)
  *              WrapText
  ***********************************************************************
  * ZWECK:       Text mit Umbruch an Wortgrenzen zeichnen oder nur messen.
- *              Die Schrift muss schon eingestellt sein.
+ *              Der Umbruch richtet sich nach charW[]; zum Zeichnen
+ *              muss die Schrift schon eingestellt sein.
  * PARAMETER:   s, n  Text und Laenge
  *              x, y  linke obere Ecke
  *              w     Breite,  lh  Zeilenhoehe
+ *              bold  fett
  *              draw  FALSE: nur messen
  * RUECKGABE:   Hoehe aller Zeilen
  ***********************************************************************/
 static sword
-WrapText(const char *s, word n, sword x, sword y, sword w, sword lh, Boolean draw)
+WrapText(const char *s, word n, sword x, sword y, sword w, sword lh, Boolean bold, Boolean draw)
 {
     word  start = 0, end = 0, i = 0;            /* Zeile = s[start..end) */
     sword lines = 1;
@@ -81,7 +145,7 @@ WrapText(const char *s, word n, sword x, sword y, sword w, sword lh, Boolean dra
     for (;;) {
         while (i < n && s[i] == ' ') i++;
         while (i < n && s[i] != ' ') i++;       /* i hinter dem Wort */
-        if (end > start && (sword) GrTextWidth(pgs, s + start, i - start) > w) {
+        if (end > start && FlowWidth(s + start, i - start, bold) > w) {
             if (draw) GrDrawText(pgs, x, y, s + start, end - start);
             y += lh;
             lines++;
@@ -137,17 +201,43 @@ HouseBoardPic(Board *b, byte col)
     GrDrawPolygon(pgs, q, 4);
 }
 
+/***********************************************************************
+ *              PicText
+ ***********************************************************************
+ * ZWECK:       Text in ein Bild schreiben oder nur messen. Bilder werden
+ *              in 1/8 Punkt gezeichnet; die Systemschrift laesst sich aber
+ *              nicht verkleinern. Deshalb wird der Massstab fuer den Text
+ *              kurz aufgehoben.
+ * PARAMETER:   t     Text
+ *              x, y  linke obere Ecke in 1/8 Punkt
+ *              size  Groesse in Punkt,  bold  fett
+ *              draw  FALSE: nur messen
+ * RUECKGABE:   Breite in 1/8 Punkt
+ ***********************************************************************/
+static sword
+PicText(const char *t, sword x, sword y, word size, Boolean bold, Boolean draw)
+{
+    sword w;
+
+    GrSaveState(pgs);
+    GrApplyTranslation(pgs, MakeWWFixed(x), MakeWWFixed(y));
+    GrApplyScale(pgs, MakeWWFixed(FINE), MakeWWFixed(FINE));
+    BookFont(size, bold);
+    w = (sword) GrTextWidth(pgs, t, 0) * FINE;
+    if (draw) GrDrawText(pgs, 0, 0, t, 0);
+    GrRestoreState(pgs);
+    return w;
+}
+
 /* Text mittig um einen Punkt auf weissem Grund, in 1/8 Punkt */
 static void
 Tag(char *t, sword x, sword y, word size)
 {
-    sword w, h = (sword) size * FINE;
+    sword w = PicText(t, 0, 0, size, TRUE, FALSE), h = (sword) size * FINE;
 
-    BookFont(size * FINE, TRUE);
-    w = (sword) GrTextWidth(pgs, t, 0);
     GrSetAreaColor(pgs, CF_RGB, 255, 255, 255);
     GrFillRect(pgs, x - w / 2 - 8, y - h / 2 - 4, x + w / 2 + 8, y + h / 2 + 8);
-    GrDrawText(pgs, x - w / 2, y - h * 5 / 9, t, 0);
+    PicText(t, x - w / 2, y - h * 5 / 9, size, TRUE, TRUE);
 }
 
 /* gestrichelte Leitung aus kleinen Rechtecken, in 1/8 Punkt: waagrecht
@@ -346,14 +436,12 @@ PlatePic(word n, sword x, sword y, sword w)
         GrFillRect(pgs, x0, y0, x1, y1);
         GrDrawRect(pgs, x0, y0, x1, y1);
         s = PutLetter(t, (p->part == PART_BACK) ? nParts : p->part);
-        BookFont(12 * FINE, TRUE);
-        GrDrawText(pgs, x0 + 4 * FINE, y0 + 3 * FINE, t, 0);
+        PicText(t, x0 + 4 * FINE, y0 + 3 * FINE, 12, TRUE, TRUE);
         s = PutCm(t, p->w);
         s = PutS(s, " x ");
         PutCm(s, p->h);
-        BookFont(8 * FINE, FALSE);
-        if (x1 - x0 > (sword) GrTextWidth(pgs, t, 0) + 6 * FINE && y1 - y0 > 28 * FINE)
-            GrDrawText(pgs, x0 + 4 * FINE, y0 + 17 * FINE, t, 0);
+        if (x1 - x0 > PicText(t, 0, 0, 8, FALSE, FALSE) + 6 * FINE && y1 - y0 > 28 * FINE)
+            PicText(t, x0 + 4 * FINE, y0 + 17 * FINE, 8, FALSE, TRUE);
     }
     GrRestoreState(pgs);
 }
@@ -483,17 +571,17 @@ LineRun(const char *s, word n, sword y, Boolean draw)
                 if (k == '*') GrDrawRect(pgs, x, y + 2, x + 9, y + 11);
                 else GrFillEllipse(pgs, x + 3, y + 5, x + 6, y + 8);
             }
-            return WrapText(s, n, x + 15, y, w - 15, LINE_H, draw) + 1;
+            return WrapText(s, n, x + 15, y, w - 15, LINE_H, FALSE, draw) + 1;
         case '!':                               /* Warnung im Kasten */
             BookFont(TEXT_PT, TRUE);
-            h = WrapText(s, n, x + 8, y + 10, w - 16, LINE_H, FALSE);
+            h = WrapText(s, n, x + 8, y + 10, w - 16, LINE_H, TRUE, FALSE);
             if (draw) {
                 GrSetAreaColor(pgs, CF_RGB, 255, 240, 200);
                 GrFillRect(pgs, x, y + 5, x + w, y + h + 14);
                 GrSetLineWidth(pgs, MakeWWFixed(1));
                 GrSetLineColor(pgs, CF_RGB, 210, 120, 40);
                 GrDrawRect(pgs, x, y + 5, x + w, y + h + 14);
-                WrapText(s, n, x + 8, y + 10, w - 16, LINE_H, TRUE);
+                WrapText(s, n, x + 8, y + 10, w - 16, LINE_H, TRUE, TRUE);
             }
             return h + 22;
         case ':':                               /* Tabelle */
@@ -513,7 +601,7 @@ LineRun(const char *s, word n, sword y, Boolean draw)
             return 17;
     }
     BookFont(TEXT_PT, FALSE);                   /* gewoehnlicher Absatz */
-    return WrapText(s, n, x, y, w, LINE_H, draw) + 4;
+    return WrapText(s, n, x, y, w, LINE_H, FALSE, draw) + 4;
 }
 
 /* Laenge der Zeile bei p bis zum Zeilenende */
@@ -657,6 +745,12 @@ UpdateBook(void)
     text = MemLock(hBook);
     BuildBook(text);
     pgs = GrCreateState(0);                     /* nur zum Messen */
+    {
+        dword size;                             /* nicht benutzt */
+
+        bkSysFont = GrGetDefFontID(&size);
+    }
+    MeasureFonts();
     PageRun(text, 0xffff);
     GrDestroyState(pgs);
     MemUnlock(hBook);
@@ -681,7 +775,7 @@ UpdateBook(void)
     GrFillRect(gstate, 0, 0, BOOK_W, BOOK_H);
     if (!gBody || gBody != bookBody) return;
     GrSaveState(gstate);
-    GrApplyScale(gstate, 0xc000, 0xc000);       /* 3/4 */
+    GrApplyTranslation(gstate, MakeWWFixed(-BOOK_CUT), MakeWWFixed(-BOOK_CUT));
     DrawPage(gstate, bookPage);
     GrRestoreState(gstate);
 }
@@ -754,7 +848,9 @@ OpenBook(word chap)
     for (i = (word) (r >> 16); i <= (word) r && i <= nPages; i++) {
         if (!i) continue;
         GrSaveState(gstate);
+        bkPrint = TRUE;
         DrawPage(gstate, i - 1);
+        bkPrint = FALSE;
         GrRestoreState(gstate);
         GrNewPage(gstate, PEC_FORM_FEED);
     }

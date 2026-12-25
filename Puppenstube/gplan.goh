@@ -942,7 +942,7 @@
 }
 @object GenGlyphClass GPYNote = { GI_visMoniker = "St\237ck w\212hlen, dann ins Zimmer klicken."; }
 
-/* Bastelheft: eine Seite in 3/4 der Druckgroesse; blaettern, zum Kapitel
+/* Bastelheft: eine Seite in Druckgroesse; blaettern, zum Kapitel
  * springen, drucken */
 @object GenInteractionClass GPBookDialog = {
     GI_visMoniker = "Bastelheft";

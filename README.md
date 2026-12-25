@@ -56,6 +56,11 @@ FreeGEOS-Installation kopieren, `MUSTERHA.000` (das *Musterhaus*) in den Ordner
 - Neues Möbel: Anleitung im Kopf von `gsym.goh`, Bauweisen in `gmoebel.goh`.
 - `tools/make_icon.py` erzeugt die Symbole, `tools/pruefe_tasten.py` prüft die
   unterstrichenen Buchstaben der Menüs.
+- Schrift: Bedienung und Heftfenster nehmen die Systemschrift von GEOS
+  (Berkeley), der Druck und die Texte auf dem Blatt URW Sans. Berkeley gibt es
+  nur in festen Größen; sie lässt sich nicht drehen und nicht zoomen.
+- Fenster und Papier brechen gleich um: gemessen wird die breitere der beiden
+  Schriften (`MeasureFonts` in `gheft.goh`).
 - Kennung PUPP, Dokumente PUPD, Hersteller-ID 16506.
 - Ausgangspunkt ist der Küchenplaner 1.0.
 

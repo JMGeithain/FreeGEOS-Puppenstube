@@ -213,8 +213,9 @@
 #define PAGE_W          595
 #define PAGE_H          842
 #define PAGE_MARGIN     36
-#define BOOK_W          446             /* eine Seite im Fenster: 3/4 */
-#define BOOK_H          632
+#define BOOK_CUT        24              /* so viel Rand fehlt im Fenster */
+#define BOOK_W          (PAGE_W - 2 * BOOK_CUT)     /* Seite im Fenster */
+#define BOOK_H          (PAGE_H - 2 * BOOK_CUT)
 #define MAXPAGE         60              /* Seiten des Bastelhefts */
 
 /* Linienstaerken in Punkten als 16.16-Zahl: 0x10000 waere 1 Punkt */
