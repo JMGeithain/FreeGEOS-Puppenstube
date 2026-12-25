@@ -1,0 +1,31 @@
+PUPPENSTUBE 1.0 FÜR FREEGEOS
+============================
+
+Puppenstuben planen und bauen: vom Plan über Zuschnitt, Bauanleitung,
+Möbel und Beleuchtung bis zur Einkaufsliste. Enthält die Werkzeuge,
+Menüs und Leisten von GeoDraw und dazu das Menü und die Leiste
+"Puppenstube".
+
+INSTALLATION
+  PUPPEN.GEO in den Ordner WORLD der FreeGEOS-Installation kopieren
+  (PUPPENEC.GEO nur für das Fehlerprüf-System).
+  MUSTERHA.000 (Beispiel "Musterhaus") in den Ordner DOCUMENT.
+
+SCHRITT FÜR SCHRITT
+  1. Puppenstube/Haus nach Maß, oder Zimmer mit der Maus aufziehen.
+  2. Durchgang und Fenster: auf ein Brett klicken.
+  3. Möbel...: Stück wählen, ins Zimmer klicken.
+  4. Lampen setzen, Stromquelle neben das Haus, dann Verdrahten.
+  5. Prüfen..., 3D... ansehen.
+  6. Bastelheft... ansehen und drucken.
+  Esc oder ein zweiter Klick auf das Werkzeug führt zum Zeiger zurück.
+
+GUT ZU WISSEN
+  Das Blatt zeigt das offene Haus von vorn. Jede Linie ist ein Brett.
+  Die Tiefe steht unter "Abmessungen und Material".
+  Das Bastelheft wird bei jedem Öffnen neu berechnet. Der Leitungsplan
+  auf dem Blatt nicht: nach Änderungen neu verdrahten.
+  Zum Drucken in A4 im Druckdialog unter Optionen das Papier wählen.
+  Nie Netzspannung (230 V) ins Puppenhaus führen.
+
+2026 (c) Johannes Möller, Syhra - Apache-2.0

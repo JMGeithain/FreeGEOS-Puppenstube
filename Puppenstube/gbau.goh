@@ -1,0 +1,252 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gbau.goh  -  "Haus nach Mass" und "Beispielhaus"
+ *
+ *  Beide setzen gewoehnliche Bretter, Oeffnungen und Moebel ein, so als
+ *  haette man sie einzeln gezeichnet. Alles ist ein einziger Schritt fuer
+ *  "Rueckgaengig".
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("HouseCode")
+
+#define ROOF_GABLE  0           /* Satteldach */
+#define ROOF_FLAT   1           /* Flachdach */
+#define ROOF_NONE   2           /* oben offen */
+
+/* ein Haus; Nullpunkt links unten an der Mitte der Bodenplatte, y nach
+ * oben, alles in Millimetern am Modell */
+typedef struct {
+    word width;                 /* ganze Breite, aussen */
+    word clear;                 /* lichte Hoehe eines Geschosses */
+    word floors, rooms;         /* Geschosse, Zimmer je Geschoss */
+    word roof;                  /* ROOF_... */
+    word rise;                  /* Hoehe des Dachs */
+    FPt  org;                   /* Nullpunkt auf dem Blatt */
+} House;
+
+static House hs;
+
+/* Punkt des Hauses auf dem Blatt */
+static void
+HousePt(FPt *p, sdword x, sdword y)
+{
+    p->x = hs.org.x + PtFromMm(x);
+    p->y = hs.org.y - PtFromMm(y);
+}
+
+/* ein Brett von Mitte zu Mitte */
+static void
+HouseBoard(sdword x0, sdword y0, sdword x1, sdword y1)
+{
+    FPt a, b;
+
+    HousePt(&a, x0, y0);
+    HousePt(&b, x1, y1);
+    AddWall(&a, &b, wallMm);
+}
+
+/* Hoehe der Mitte von Boden k (0 = Bodenplatte) */
+static sdword
+FloorY(word k)
+{
+    return (sdword) k * (hs.clear + wallMm);
+}
+
+/***********************************************************************
+ *              PlaceHouse
+ ***********************************************************************
+ * ZWECK:       Nullpunkt so legen, dass das Haus in der Blattmitte steht.
+ *              Ist das Blatt noch leer, wird der groesste Zeichenmass-
+ *              stab genommen, bei dem es mit Rand hineinpasst.
+ ***********************************************************************/
+static void
+PlaceHouse(void)
+{
+    static const byte sc[] = { 1, 2, 4, 5, 8, 10 };
+    word   i, w, h;
+    sdword total = FloorY(hs.floors) + hs.rise;
+
+    ObjLockObjBlock(OptrToHandle(gBody));
+    w = (word) ((GrObjBodyInstance *) ObjDerefVis(gBody))->GBI_bounds.RD_right;
+    h = (word) ((GrObjBodyInstance *) ObjDerefVis(gBody))->GBI_bounds.RD_bottom;
+    MemUnlock(OptrToHandle(gBody));
+    if (!FirstChild(gBody, FALSE)) {
+        for (i = 0; i < sizeof(sc); i++) {
+            gScale = sc[i];
+            /* 1 mm Papier = 2,83 Punkt; rundherum etwa 2 cm frei */
+            if (((sdword) hs.width / gScale + 40) * 283 / 100 <= w &&
+                (total / gScale + 30) * 283 / 100 <= h) break;
+        }
+        StoreBody();
+    }
+    hs.org.x = MakeWWFixed(w / 2) - PtFromMm((hs.width - wallMm) / 2);
+    hs.org.y = MakeWWFixed(h / 2) + PtFromMm(total / 2);
+}
+
+/***********************************************************************
+ *              BuildHouse
+ ***********************************************************************
+ * ZWECK:       Bretter und Zimmernamen nach hs einsetzen.
+ ***********************************************************************/
+static void
+BuildHouse(void)
+{
+    /* Zimmer der Reihe nach, Nummern in StrRooms */
+    static const byte names[] = { 2, 1, 4, 5, 6, 8, 3, 7, 12, 11, 10, 13 };
+    word   k, i, n, keep = roomName;
+    sdword r = hs.width - wallMm, y, step;      /* r = Mitte rechte Wand */
+    FPt    p;
+
+    /* Boeden; der oberste ist die Decke oder das Flachdach */
+    n = hs.floors + ((hs.roof == ROOF_NONE) ? 0 : 1);
+    for (k = 0; k < n; k++) HouseBoard(0, FloorY(k), r, FloorY(k));
+    /* Aussenwaende in einem Stueck */
+    y = FloorY(hs.floors);
+    HouseBoard(0, 0, 0, y);
+    HouseBoard(r, 0, r, y);
+    /* Zwischenwaende und Namen */
+    step = r / hs.rooms;
+    for (k = 0; k < hs.floors; k++) {
+        for (i = 0; i < hs.rooms; i++) {
+            if (i) HouseBoard(step * i, FloorY(k), step * i, FloorY(k + 1));
+            if (!(opts & OP_ROOMLABEL)) continue;
+            roomName = names[(k * hs.rooms + i) % sizeof(names)];
+            /* etwas links der Mitte: dort haengt spaeter die Lampe */
+            HousePt(&p, step * i + step / 4 + 5, FloorY(k + 1) - wallMm / 2);
+            AddRoomLabel(p.x, p.y, step - wallMm, hs.clear);
+        }
+    }
+    roomName = keep;
+    if (hs.roof == ROOF_GABLE) {
+        HouseBoard(0, y, r / 2, y + hs.rise);
+        HouseBoard(r / 2, y + hs.rise, r, y);
+    }
+}
+
+/* Knopf "Haus einsetzen" */
+@method GProcessClass, MSG_GP_HOUSE_APPLY
+{
+    sdword v;
+
+    if (!gBody) return;
+    LoadBody();
+    v = @call GPHWidth::MSG_GEN_VALUE_GET_VALUE();
+    hs.width = (word) (v >> 16) * 10;
+    v = @call GPHClear::MSG_GEN_VALUE_GET_VALUE();
+    hs.clear = (word) (v >> 16) * 10;
+    v = @call GPHFloors::MSG_GEN_VALUE_GET_VALUE();
+    hs.floors = (word) (v >> 16);
+    v = @call GPHRooms::MSG_GEN_VALUE_GET_VALUE();
+    hs.rooms = (word) (v >> 16);
+    hs.roof = @call GPHRoof::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    hs.rise = (hs.roof == ROOF_GABLE) ? hs.width * 2 / 5 : 0;
+    PlaceHouse();
+    UndoBegin(@UndoHouse);
+    MakeBegin();
+    Deselect();
+    BuildHouse();
+    MakeEnd();
+    UndoEnd();
+    Deselect();
+    @call gBody::MSG_GB_INVALIDATE();
+    @send process::MSG_GP_SYNC_UI();
+}
+
+/***********************************************************************
+ *              Beispielhaus
+ ***********************************************************************/
+/* Moebel einsetzen: Mitte bei x, Boden k; up = Abstand der Unterkante vom
+ * Boden, bei Deckenlampen von der Decke */
+static void
+Furnish(word id, sdword x, word k, sdword up)
+{
+    word w, h, d;
+    FPt  p;
+    sdword y;
+
+    SymSize(id, &w, &h, &d);
+    if (syms[id].place == P_CEIL) y = FloorY(k + 1) - wallMm / 2 - h / 2 - up;
+    else                          y = FloorY(k) + wallMm / 2 + h / 2 + up;
+    HousePt(&p, x, y);
+    InsertSymbol(id, &p, w, h);
+}
+
+/* Oeffnung an einem Punkt des Hauses */
+static void
+HouseOpening(word tool, sdword x, sdword y)
+{
+    FPt p;
+
+    HousePt(&p, x, y);
+    if (FindOpening(&p, tool)) AddOpening();
+}
+
+typedef struct {
+    byte id;                    /* Stueck */
+    byte floor;                 /* Geschoss */
+    word x, up;                 /* mm bei einem Haus von 80 cm im Massstab 1:12 */
+} Item;
+
+/* Menue "Beispielhaus einsetzen": zwei Geschosse mit Dachboden, 80 cm
+ * breit, im Massstab 1:12, eingerichtet und beleuchtet */
+@method GProcessClass, MSG_GP_SAMPLE
+{
+    static const Item items[] = {
+        /* Kueche */
+        { SYM_HERD, 0, 34, 0 }, { SYM_SINK, 0, 104, 0 }, { SYM_COLD, 0, 174, 0 },
+        { SYM_WINDOW, 0, 104, 92 }, { SYM_TABLE, 0, 262, 0 }, { SYM_CHAIR, 0, 342, 0 },
+        { SYM_CEILLAMP, 0, 262, 0 }, { SYM_PLATES, 0, 262, 112 },
+        /* Wohnzimmer */
+        { SYM_SOFA, 0, 486, 0 }, { SYM_PICTURE, 0, 456, 92 }, { SYM_CHANDELIER, 0, 540, 0 },
+        { SYM_FLOORLAMP, 0, 588, 0 }, { SYM_FIREPLACE, 0, 660, 0 }, { SYM_FIRE, 0, 660, 2 },
+        { SYM_BOOKS, 0, 751, 0 }, { SYM_WOMAN, 0, 420, 0 }, { SYM_DOG, 0, 576, 0 },
+        /* Schlafzimmer */
+        { SYM_DOUBLE, 1, 92, 0 }, { SYM_NIGHT, 1, 200, 0 }, { SYM_TABLELAMP, 1, 200, 46 },
+        { SYM_WARDROBE, 1, 288, 0 }, { SYM_WINDOW, 1, 110, 92 }, { SYM_MAN, 1, 372, 0 },
+        /* Kinderzimmer */
+        { SYM_BED, 1, 492, 0 }, { SYM_TOYBOX, 1, 622, 0 }, { SYM_HORSE, 1, 724, 0 },
+        { SYM_WINDOW, 1, 660, 92 }, { SYM_CEILLAMP, 1, 590, 0 }, { SYM_CHILD, 1, 672, 0 },
+        /* Dachboden */
+        { SYM_WINDOW, 2, 397, 70 }, { SYM_PLANT, 2, 300, 0 }, { SYM_TOYBOX, 2, 500, 0 },
+        /* Strom, rechts neben dem Haus */
+        { SYM_USB, 0, 850, 0 }, { SYM_SWITCH, 0, 850, 60 } };
+    word i, keepDoll = dollScale, keepTh = wallMm, keepCm = doorCm;
+
+    if (!gBody) return;
+    LoadBody();
+    dollScale = 12;
+    wallMm = 6;
+    doorCm = 80;
+    hs.width = 800;
+    hs.clear = 240;
+    hs.floors = hs.rooms = 2;
+    hs.roof = ROOF_GABLE;
+    hs.rise = 300;
+    PlaceHouse();
+    UndoBegin(@UndoHouse);
+    MakeBegin();
+    Deselect();
+    BuildHouse();
+    CollectWalls();
+    HouseOpening(T_DOOR, 397, 60);              /* Durchgaenge */
+    HouseOpening(T_DOOR, 397, FloorY(1) + 60);
+    HouseOpening(T_DOOR, 700, FloorY(2));       /* Treppenoeffnung */
+    for (i = 0; i < sizeof(items) / sizeof(items[0]); i++)
+        Furnish(items[i].id, items[i].x, items[i].floor, items[i].up);
+    WireAll();
+    MakeEnd();
+    UndoEnd();
+    Deselect();
+    if (dollScale != keepDoll) StoreBody();     /* Dokument wird 1:12 */
+    wallMm = keepTh;
+    doorCm = keepCm;
+    @call gBody::MSG_GB_INVALIDATE();
+    @send process::MSG_GP_SYNC_UI();
+}
+
+#pragma code_seg()

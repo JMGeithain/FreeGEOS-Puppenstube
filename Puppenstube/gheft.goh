@@ -1,0 +1,764 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gheft.goh  -  Bastelheft: Umbruch, Bilder, Fenster, Drucken
+ *
+ *  Der Text kommt aus gtext.goh. PageRun() geht ihn Zeile fuer Zeile
+ *  durch, misst und zeichnet. Fenster und Drucker benutzen denselben
+ *  Code; im Fenster ist die Seite auf 3/4 verkleinert.
+ *
+ *  Alles laeuft im Prozess-Thread.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/* Satzspiegel in Punkt */
+#define PG_L        48
+#define PG_R        (PAGE_W - 48)
+#define PG_T        48
+#define PG_B        (PAGE_H - 56)
+#define LINE_H      15          /* Zeilenhoehe des Grundtextes */
+#define TEXT_PT     11          /* seine Schriftgroesse */
+
+/* Bilder */
+#define PIC_T_H     270         /* 3D-Bild auf dem Titelblatt */
+#define PIC_W_H     250         /* Leitungsplan */
+#define PIC_S_W     200         /* Bauzustand, links neben dem Text */
+#define PIC_S_H     140
+#define PIC_F_W     120         /* Moebel, links neben dem Text */
+#define PIC_F_H     84
+#define FINE        8           /* Bilder in 1/8 Punkt zeichnen */
+
+static MemHandle hBook = NullHandle;    /* Text des Hefts */
+static optr   bookBody = NullOptr;      /* zu diesem Blatt gehoert er */
+static word   bookPage = 0;             /* Seite im Fenster, ab 0 */
+static word   nPages = 0;
+static word   pageOfs[MAXPAGE];         /* Anfang jeder Seite im Text */
+static word   chapPage[NCHAPTER];       /* erste Seite jedes Kapitels */
+
+static GStateHandle pgs;                /* hierhin wird gezeichnet */
+static sword  flowX;                    /* linker Rand neben einem Bild */
+static sword  flowB;                    /* Unterkante des Bilds, 0 = keins */
+
+#pragma code_seg("BookCode")
+
+/***********************************************************************
+ *              Kleine Helfer
+ ***********************************************************************/
+static void
+BookFont(word size, Boolean bold)
+{
+    GrSetFont(pgs, FID_DTC_URW_SANS, MakeWWFixed(size));
+    if (bold) GrSetTextStyle(pgs, TS_BOLD, 0);
+    else GrSetTextStyle(pgs, 0, TS_BOLD);
+}
+
+static void
+TextRGB(byte r, byte g, byte b)
+{
+    GrSetTextColor(pgs, CF_RGB, r, g, b);
+}
+
+/***********************************************************************
+ *              WrapText
+ ***********************************************************************
+ * ZWECK:       Text mit Umbruch an Wortgrenzen zeichnen oder nur messen.
+ *              Die Schrift muss schon eingestellt sein.
+ * PARAMETER:   s, n  Text und Laenge
+ *              x, y  linke obere Ecke
+ *              w     Breite,  lh  Zeilenhoehe
+ *              draw  FALSE: nur messen
+ * RUECKGABE:   Hoehe aller Zeilen
+ ***********************************************************************/
+static sword
+WrapText(const char *s, word n, sword x, sword y, sword w, sword lh, Boolean draw)
+{
+    word  start = 0, end = 0, i = 0;            /* Zeile = s[start..end) */
+    sword lines = 1;
+
+    for (;;) {
+        while (i < n && s[i] == ' ') i++;
+        while (i < n && s[i] != ' ') i++;       /* i hinter dem Wort */
+        if (end > start && (sword) GrTextWidth(pgs, s + start, i - start) > w) {
+            if (draw) GrDrawText(pgs, x, y, s + start, end - start);
+            y += lh;
+            lines++;
+            start = end;
+            while (start < n && s[start] == ' ') start++;
+        }
+        end = i;
+        if (i >= n) break;
+    }
+    if (draw && end > start) GrDrawText(pgs, x, y, s + start, end - start);
+    return lines * lh;
+}
+
+/***********************************************************************
+ *              Bild des Hauses von vorn
+ ***********************************************************************/
+#define HF_BACK     0x01        /* Rueckwand */
+#define HF_FURN     0x02        /* Moebel */
+#define HF_WIRE     0x04        /* Leitungen */
+#define HF_DIM      0x08        /* Breite und Hoehe */
+#define HF_NAMES    0x10        /* Buchstaben der Teile */
+
+static sdword hpNum, hpDen;             /* 1/8 Punkt je mm */
+
+#define HX(v)   ((sword) (((v) - hX0) * hpNum / hpDen))
+#define HY(v)   ((sword) (((v) - hY0) * hpNum / hpDen))
+
+/* ein Brett als Vieleck */
+static void
+HouseBoardPic(Board *b, byte col)
+{
+    Point  q[4];
+    sdword len = BoardLen(b), dx = b->x1 - b->x0, dy = b->y1 - b->y0,
+           ax, ay, bx, by, nx, ny, half;
+
+    /* Enden mit Zugabe oder Abzug */
+    ax = b->x0 - dx * b->e0 / len;
+    ay = b->y0 - dy * b->e0 / len;
+    bx = b->x1 + dx * b->e1 / len;
+    by = b->y1 + dy * b->e1 / len;
+    /* halbe Dicke quer dazu, gleich in 1/8 Punkt; im kleinen Bild etwas
+     * dicker als in Wirklichkeit, damit man die Farbe sieht */
+    half = b->th * hpNum / hpDen / 2;
+    if (half < 12) half = 12;
+    nx = -dy * half / len;
+    ny = dx * half / len;
+    q[0].P_x = HX(ax) + (sword) nx; q[0].P_y = HY(ay) + (sword) ny;
+    q[1].P_x = HX(bx) + (sword) nx; q[1].P_y = HY(by) + (sword) ny;
+    q[2].P_x = HX(bx) - (sword) nx; q[2].P_y = HY(by) - (sword) ny;
+    q[3].P_x = HX(ax) - (sword) nx; q[3].P_y = HY(ay) - (sword) ny;
+    AreaRGB(pgs, col, 100);
+    GrFillPolygon(pgs, ODD_EVEN, q, 4);
+    GrDrawPolygon(pgs, q, 4);
+}
+
+/* Text mittig um einen Punkt auf weissem Grund, in 1/8 Punkt */
+static void
+Tag(char *t, sword x, sword y, word size)
+{
+    sword w, h = (sword) size * FINE;
+
+    BookFont(size * FINE, TRUE);
+    w = (sword) GrTextWidth(pgs, t, 0);
+    GrSetAreaColor(pgs, CF_RGB, 255, 255, 255);
+    GrFillRect(pgs, x - w / 2 - 8, y - h / 2 - 4, x + w / 2 + 8, y + h / 2 + 8);
+    GrDrawText(pgs, x - w / 2, y - h * 5 / 9, t, 0);
+}
+
+/* gestrichelte Leitung aus kleinen Rechtecken, in 1/8 Punkt: waagrecht
+ * von a bis b in der Hoehe at, mit vert senkrecht bei x = at */
+static void
+DashRow(sword a, sword at, sword b, Boolean vert)
+{
+    sword t, e;
+
+    if (a > b) { t = a; a = b; b = t; }
+    for (t = a; t < b; t += 40) {
+        e = (t + 26 < b) ? t + 26 : b;
+        if (vert) GrFillRect(pgs, at - 4, t, at + 4, e);
+        else      GrFillRect(pgs, t, at - 4, e, at + 4);
+    }
+}
+
+/***********************************************************************
+ *              HousePic
+ ***********************************************************************
+ * ZWECK:       Haus von vorn in ein Feld zeichnen.
+ * PARAMETER:   x, y, w, h  Feld in Punkt
+ *              old         Klassen BC_..., die schon stehen (Bitmaske)
+ *              now         Klassen, um die es gerade geht; sie sind farbig
+ *              flags       HF_...
+ ***********************************************************************/
+static void
+HousePic(sword x, sword y, sword w, sword h, word old, word now, word flags)
+{
+    word    i, d;
+    Board   *b;
+    Opening *o;
+    Piece   *p, *src;
+    Point   q[4];
+    char    t[12];
+    sdword  hw = hX1 - hX0, hh = hY1 - hY0, low;
+    sword   fw = w * FINE, fh = h * FINE, dimS = (flags & HF_DIM) ? 14 * FINE : 0, ox, oy;
+
+    if (hw < 1 || hh < 1) return;
+    fw -= dimS;
+    fh -= dimS;
+    if (hw * fh > hh * fw) { hpNum = fw; hpDen = hw; }
+    else                   { hpNum = fh; hpDen = hh; }
+    ox = (fw - HX(hX1)) / 2 + dimS;
+    oy = (fh - HY(hY1)) / 2;
+
+    GrSaveState(pgs);
+    GrApplyTranslation(pgs, MakeWWFixed(x), MakeWWFixed(y));
+    GrApplyScale(pgs, 0x10000L / FINE, 0x10000L / FINE);
+    GrApplyTranslation(pgs, MakeWWFixed(ox), MakeWWFixed(oy));
+    GrSetLineWidth(pgs, 0);                     /* Haarlinien */
+    GrSetLineColor(pgs, CF_RGB, 60, 60, 60);
+    TextRGB(0, 0, 0);
+
+    if (flags & HF_BACK) {
+        GrSetLineMaskSys(pgs, SDM_0);
+        AreaRGB(pgs, C_WALLP, 100);
+        GrFillRect(pgs, 0, HY(hEave), HX(hX1), HY(hY1));
+        for (i = 0; i < nBoards; i++) {
+            b = &boards[i];
+            if (b->dir != BD_SLANT) continue;
+            low = (b->y0 > b->y1) ? b->y0 : b->y1;
+            q[0].P_x = q[3].P_x = HX(b->x0);
+            q[1].P_x = q[2].P_x = HX(b->x1);
+            q[0].P_y = HY(b->y0);
+            q[1].P_y = HY(b->y1);
+            q[2].P_y = q[3].P_y = HY(low);
+            GrFillPolygon(pgs, ODD_EVEN, q, 4);
+        }
+        GrSetLineMaskSys(pgs, SDM_100);
+    }
+    for (i = 0; i < nBoards; i++) {
+        b = &boards[i];
+        if (now & (1 << b->cls)) HouseBoardPic(b, C_WOOD);
+        else if (old & (1 << b->cls)) HouseBoardPic(b, C_GRAY);
+    }
+    /* Oeffnungen als weisse Luecken */
+    for (i = 0; i < nOpens; i++) {
+        o = &opens[i];
+        if (o->board == 0xffff) continue;
+        b = &boards[o->board];
+        if (b->dir == BD_SLANT || !((now | old) & (1 << b->cls))) continue;
+        GrSetAreaColor(pgs, CF_RGB, 255, 255, 255);
+        if (b->dir == BD_VERT)
+            GrFillRect(pgs, HX(b->x0) - 16, HY(o->y - o->len / 2),
+                       HX(b->x0) + 16, HY(o->y + o->len / 2));
+        else
+            GrFillRect(pgs, HX(o->x - o->len / 2), HY(b->y0) - 16,
+                       HX(o->x + o->len / 2), HY(b->y0) + 16);
+    }
+    if (flags & HF_FURN) {
+        for (i = 0; i < nPieces; i++) {
+            p = &pieces[i];
+            if (p->x < hX0 || p->x > hX1) continue;     /* neben dem Haus */
+            DrawSym(pgs, p->id, HX(p->x - p->w / 2), HY(p->y - p->h / 2),
+                    HX(p->w + hX0), HY(p->h + hY0));
+        }
+    }
+    if (flags & HF_NAMES) {
+        for (i = 0; i < nBoards; i++) {
+            b = &boards[i];
+            if (!(now & (1 << b->cls))) continue;
+            PutLetter(t, b->part);
+            Tag(t, HX((b->x0 + b->x1) / 2), HY((b->y0 + b->y1) / 2), 8);
+        }
+        if (flags & HF_BACK) {                  /* die Rueckwand hat auch einen */
+            PutLetter(t, nParts);
+            Tag(t, HX((hX0 * 3 + hX1) / 4), HY((hEave + hY1 * 3) / 4), 11);
+        }
+    }
+    if ((flags & HF_WIRE) && elSrcPiece < nPieces) {
+        /* liegt die Quelle neben dem Haus, endet der Strang am Rand */
+        src = &pieces[elSrcPiece];
+        ox = HX((src->x < hX0) ? hX0 : (src->x > hX1) ? hX1 : src->x);
+        GrSetAreaColor(pgs, CF_RGB, 200, 40, 40);
+        low = src->y;
+        for (i = 0; i < nPieces; i++) {
+            p = &pieces[i];
+            if (!(syms[p->id].flags & SF_LIGHT)) continue;
+            DashRow(HX(p->x), HY(p->y), ox, FALSE);
+            if (p->y < low) low = p->y;
+        }
+        DashRow(HY(low), ox, HY((src->y > hY1) ? hY1 : src->y), TRUE);
+        AreaRGB(pgs, C_YELL, 100);
+        for (i = 0; i < nPieces; i++) {
+            p = &pieces[i];
+            if (!(syms[p->id].flags & SF_LIGHT)) continue;
+            d = 3 * FINE;
+            GrFillEllipse(pgs, HX(p->x) - d, HY(p->y) - d, HX(p->x) + d, HY(p->y) + d);
+            GrDrawEllipse(pgs, HX(p->x) - d, HY(p->y) - d, HX(p->x) + d, HY(p->y) + d);
+        }
+    }
+    if (flags & HF_DIM) {
+        GrSetLineColor(pgs, CF_RGB, 60, 60, 60);
+        oy = HY(hY1) + 7 * FINE;
+        GrDrawLine(pgs, 0, oy, HX(hX1), oy);
+        GrDrawLine(pgs, 0, oy - 24, 0, oy + 24);
+        GrDrawLine(pgs, HX(hX1), oy - 24, HX(hX1), oy + 24);
+        PutS(PutCm(t, hw), " cm");
+        Tag(t, HX(hX1) / 2, oy, 7);
+        ox = -7 * FINE;
+        GrDrawLine(pgs, ox, 0, ox, HY(hY1));
+        GrDrawLine(pgs, ox - 24, 0, ox + 24, 0);
+        GrDrawLine(pgs, ox - 24, HY(hY1), ox + 24, HY(hY1));
+        PutS(PutCm(t, hh), " cm");
+        Tag(t, ox + 2 * FINE, HY(hY1) / 2, 7);
+    }
+    GrRestoreState(pgs);
+}
+
+/***********************************************************************
+ *              PlatePic
+ ***********************************************************************
+ * ZWECK:       Platte n mit den Teilen darauf zeichnen.
+ * PARAMETER:   x, y, w  Feld in Punkt; die Hoehe ergibt sich
+ ***********************************************************************/
+static sword
+PlateH(sword w)
+{
+    sword h = (sword) ((sdword) w * plateH / plateW);
+
+    return (h > 250) ? 250 : h;
+}
+
+static void
+PlatePic(word n, sword x, sword y, sword w)
+{
+    word   i;
+    Placed *p;
+    sword  h = PlateH(w), x0, y0, x1, y1;
+    sdword num, den;
+    char   t[24], *s;
+
+    if (n >= nPlates) return;
+    if ((sdword) plateW * h > (sdword) plateH * w) { num = (sdword) w * FINE; den = plateW; }
+    else { num = (sdword) h * FINE; den = plateH; }
+    GrSaveState(pgs);
+    GrApplyTranslation(pgs, MakeWWFixed(x), MakeWWFixed(y));
+    GrApplyScale(pgs, 0x10000L / FINE, 0x10000L / FINE);
+    GrSetLineWidth(pgs, 0);
+    GrSetLineColor(pgs, CF_RGB, 60, 60, 60);
+    TextRGB(0, 0, 0);
+    AreaRGB(pgs, C_CREAM, 100);
+    x1 = (sword) (plateW * num / den);
+    y1 = (sword) (plateH * num / den);
+    GrFillRect(pgs, 0, 0, x1, y1);
+    GrDrawRect(pgs, 0, 0, x1, y1);
+    for (i = 0; i < nPlaced; i++) {
+        p = &placed[i];
+        if (p->plate != n) continue;
+        x0 = (sword) (p->x * num / den);
+        y0 = (sword) (p->y * num / den);
+        x1 = (sword) (((sdword) p->x + p->w) * num / den);
+        y1 = (sword) (((sdword) p->y + p->h) * num / den);
+        AreaRGB(pgs, C_WOOD, 100);
+        GrFillRect(pgs, x0, y0, x1, y1);
+        GrDrawRect(pgs, x0, y0, x1, y1);
+        s = PutLetter(t, (p->part == PART_BACK) ? nParts : p->part);
+        BookFont(12 * FINE, TRUE);
+        GrDrawText(pgs, x0 + 4 * FINE, y0 + 3 * FINE, t, 0);
+        s = PutCm(t, p->w);
+        s = PutS(s, " x ");
+        PutCm(s, p->h);
+        BookFont(8 * FINE, FALSE);
+        if (x1 - x0 > (sword) GrTextWidth(pgs, t, 0) + 6 * FINE && y1 - y0 > 28 * FINE)
+            GrDrawText(pgs, x0 + 4 * FINE, y0 + 17 * FINE, t, 0);
+    }
+    GrRestoreState(pgs);
+}
+
+/* Moebel n aus kinds[] in ein Feld zeichnen */
+static void
+KindPic(word n, sword x, sword y, sword w, sword h)
+{
+    sdword kw, kh;
+    sword  pw, ph;
+
+    if (n >= nKinds) return;
+    kw = kinds[n].w;
+    kh = kinds[n].h;
+    if (kw * h > kh * w) { pw = w; ph = (sword) (kh * w / kw); }
+    else                 { ph = h; pw = (sword) (kw * h / kh); }
+    if (ph < 2) ph = 2;
+    GrSaveState(pgs);
+    GrApplyTranslation(pgs, MakeWWFixed(x), MakeWWFixed(y));
+    GrApplyScale(pgs, 0x10000L / FINE, 0x10000L / FINE);
+    GrSetLineWidth(pgs, 0);                     /* Haarlinien */
+    GrSetLineColor(pgs, CF_RGB, 60, 60, 60);
+    DrawSym(pgs, kinds[n].id, (w - pw) / 2 * FINE, (h - ph) / 2 * FINE, pw * FINE, ph * FINE);
+    GrRestoreState(pgs);
+}
+
+/***********************************************************************
+ *              Picture
+ ***********************************************************************
+ * ZWECK:       Bildzeile "@..." messen oder zeichnen.
+ * PARAMETER:   s    Zeile hinter dem @
+ *              y    Oberkante
+ * RUECKGABE:   verbrauchte Hoehe; bei Bildern neben dem Text 0, dann sind
+ *              flowX und flowB gesetzt
+ ***********************************************************************/
+static sword
+Picture(const char *s, sword y, Boolean draw)
+{
+    /* Bauzustaende: was steht schon, was kommt neu dazu */
+    static const byte old[6] = { 0, 0x03, 0x07, 0x0f, 0x0f, 0x1f };
+    static const byte now[6] = { 0x03, 0x04, 0x08, 0, 0x10, 0 };
+    static const byte flg[6] = { HF_NAMES | HF_DIM, HF_NAMES, HF_NAMES, HF_BACK | HF_NAMES,
+                                 HF_NAMES, HF_BACK | HF_FURN };
+    word  n = 0;
+    const char *p;
+    sword w = PG_R - PG_L;
+
+    for (p = s + 1; *p >= '0' && *p <= '9'; p++) n = n * 10 + (*p - '0');
+    switch (*s) {
+        case 'T':
+            if (draw) {
+                GrSaveState(pgs);
+                GrApplyTranslation(pgs, MakeWWFixed(PG_L), MakeWWFixed(y));
+                GrApplyScale(pgs, 0x10000L / FINE, 0x10000L / FINE);
+                Draw3D(pgs, w * FINE, PIC_T_H * FINE);
+                GrRestoreState(pgs);
+            }
+            return PIC_T_H + 8;
+        case 'W':
+            if (draw) HousePic(PG_L, y, w, PIC_W_H, 0x1f, 0, HF_WIRE);
+            return PIC_W_H + 8;
+        case 'P':
+            if (draw) PlatePic(n, PG_L, y, w);
+            return PlateH(w) + 8;
+        case 'S':
+            if (n > 5) return 0;
+            if (draw) HousePic(PG_L, y, PIC_S_W, PIC_S_H, old[n], now[n], flg[n]);
+            flowX = PG_L + PIC_S_W + 16;
+            flowB = y + PIC_S_H + 8;
+            return 0;
+        case 'F':
+            if (draw) KindPic(n, PG_L, y, PIC_F_W, PIC_F_H);
+            flowX = PG_L + PIC_F_W + 16;
+            flowB = y + PIC_F_H + 8;
+            return 0;
+    }
+    return 0;
+}
+
+/***********************************************************************
+ *              LineRun
+ ***********************************************************************
+ * ZWECK:       eine Zeile des Hefts messen oder zeichnen.
+ * PARAMETER:   s, n  Zeile und Laenge, das erste Zeichen ist ihre Art
+ *              y     Oberkante
+ * RUECKGABE:   verbrauchte Hoehe
+ ***********************************************************************/
+static sword
+LineRun(const char *s, word n, sword y, Boolean draw)
+{
+    static const word tab[5] = { 0, 50, 104, 250, 390 };
+    char  k = *s++;
+    sword x = flowX, w = PG_R - flowX, h;
+    word  i, c, start;
+
+    n--;
+    if (draw) TextRGB(0, 0, 0);
+    switch (k) {
+        case ' ':
+            return 7;
+        case '#':                               /* Kapitel */
+            BookFont(22, TRUE);
+            if (draw) {
+                TextRGB(40, 70, 130);
+                GrDrawText(pgs, PG_L, y, s, n);
+                GrSetAreaColor(pgs, CF_RGB, 40, 70, 130);
+                GrFillRect(pgs, PG_L, y + 29, PG_R, y + 31);
+            }
+            return 42;
+        case '=':                               /* Zwischentitel */
+        case '+':
+            BookFont(12, TRUE);
+            if (draw) {
+                TextRGB(40, 70, 130);
+                GrDrawText(pgs, PG_L, y + 8, s, n);
+            }
+            return 27;
+        case '@':
+            return Picture(s, y, draw);
+        case '*':                               /* Kaestchen zum Abhaken */
+        case '-':
+            BookFont(TEXT_PT, FALSE);
+            if (draw) {
+                GrSetLineWidth(pgs, 0x8000);
+                GrSetLineColor(pgs, CF_RGB, 60, 60, 60);
+                GrSetAreaColor(pgs, CF_RGB, 60, 60, 60);
+                if (k == '*') GrDrawRect(pgs, x, y + 2, x + 9, y + 11);
+                else GrFillEllipse(pgs, x + 3, y + 5, x + 6, y + 8);
+            }
+            return WrapText(s, n, x + 15, y, w - 15, LINE_H, draw) + 1;
+        case '!':                               /* Warnung im Kasten */
+            BookFont(TEXT_PT, TRUE);
+            h = WrapText(s, n, x + 8, y + 10, w - 16, LINE_H, FALSE);
+            if (draw) {
+                GrSetAreaColor(pgs, CF_RGB, 255, 240, 200);
+                GrFillRect(pgs, x, y + 5, x + w, y + h + 14);
+                GrSetLineWidth(pgs, MakeWWFixed(1));
+                GrSetLineColor(pgs, CF_RGB, 210, 120, 40);
+                GrDrawRect(pgs, x, y + 5, x + w, y + h + 14);
+                WrapText(s, n, x + 8, y + 10, w - 16, LINE_H, TRUE);
+            }
+            return h + 22;
+        case ':':                               /* Tabelle */
+        case ';':
+            BookFont(TEXT_PT, k == ';');
+            if (draw) {
+                for (i = 0, c = 0, start = 0; i <= n; i++) {
+                    if (i < n && s[i] != '\t') continue;
+                    if (i > start && c < 5)
+                        GrDrawText(pgs, PG_L + tab[c], y + 1, s + start, i - start);
+                    start = i + 1;
+                    c++;
+                }
+                GrSetAreaColor(pgs, CF_RGB, 190, 190, 190);
+                GrFillRect(pgs, PG_L, y + 15, PG_R - 60, y + 16);
+            }
+            return 17;
+    }
+    BookFont(TEXT_PT, FALSE);                   /* gewoehnlicher Absatz */
+    return WrapText(s, n, x, y, w, LINE_H, draw) + 4;
+}
+
+/* Laenge der Zeile bei p bis zum Zeilenende */
+static word
+LineEnd1(const char *p)
+{
+    word n = 0;
+
+    while (p[n] && p[n] != '\r') n++;
+    return n;
+}
+
+/* Hoehe eines Abschnitts: Titelzeile bis zur naechsten. Ein Abschnitt
+ * bleibt zusammen, wenn er auf eine Seite passt. */
+static sword
+BlockHeight(const char *p)
+{
+    sword y = 0;
+    word  n, first = TRUE;
+
+    flowX = PG_L;
+    flowB = 0;
+    while (*p) {
+        if (!first && (*p == '=' || *p == '+' || *p == '#')) break;
+        first = FALSE;
+        n = LineEnd1(p);
+        y += LineRun(p, n, y, FALSE);
+        p += n;
+        if (*p) p++;
+    }
+    if (y < flowB) y = flowB;
+    flowX = PG_L;
+    flowB = 0;
+    return y;
+}
+
+/***********************************************************************
+ *              PageRun
+ ***********************************************************************
+ * ZWECK:       Heft umbrechen oder eine Seite zeichnen.
+ * PARAMETER:   text  Text des ganzen Hefts
+ *              page  Seite, die gezeichnet werden soll; 0xffff: alles
+ *                    umbrechen und pageOfs[], chapPage[], nPages setzen
+ ***********************************************************************/
+static void
+PageRun(const char *text, word page)
+{
+    Boolean draw = (page != 0xffff);
+    const char *p = text;
+    word  cur = 0, chap = 0, n;
+    sword y = PG_T, h;
+
+    if (draw) {
+        p += pageOfs[page];
+        cur = page;
+    } else {
+        pageOfs[0] = 0;
+        memset(chapPage, 0, sizeof(chapPage));
+    }
+    flowX = PG_L;
+    flowB = 0;
+    while (*p) {
+        n = LineEnd1(p);
+        if (*p == '=' || *p == '+' || *p == '#') {      /* Bild ist zu Ende */
+            if (y < flowB) y = flowB;
+            flowX = PG_L;
+            flowB = 0;
+        }
+        if (draw) {
+            if (cur + 1 < nPages && (word) (p - text) >= pageOfs[cur + 1]) break;
+        } else {
+            /* neue Seite noetig? */
+            h = (*p == '=' || *p == '+') ? BlockHeight(p) : LineRun(p, n, y, FALSE);
+            if (h > PG_B - PG_T) h = 80;                /* zu lang: teilen */
+            if (y > PG_T && (*p == '#' || y + h > PG_B)) {
+                if (cur + 1 >= MAXPAGE) break;
+                pageOfs[++cur] = (word) (p - text);
+                y = PG_T;
+                flowX = PG_L;
+                flowB = 0;
+            }
+            if (*p == '#' && chap < NCHAPTER) chapPage[chap++] = cur;
+        }
+        y += LineRun(p, n, y, draw);
+        p += n;
+        if (*p) p++;
+    }
+    if (!draw) nPages = cur + 1;
+}
+
+/***********************************************************************
+ *              DrawPage
+ ***********************************************************************
+ * ZWECK:       eine ganze Seite mit Fusszeile zeichnen, 1 Einheit = 1
+ *              Punkt.
+ ***********************************************************************/
+static void
+DrawPage(GStateHandle gs, word page)
+{
+    char  buf[60];
+    char  *text;
+
+    if (!hBook || page >= nPages) return;
+    if (needAnalyse) {                          /* ein Werkzeug hat die */
+        Analyse();                              /* Bretter neu gelesen */
+        PackPlates();
+        SumElectric();
+    }
+    pgs = gs;
+    GrSetAreaMaskSys(gs, SDM_100);
+    GrSetLineMaskSys(gs, SDM_100);
+    text = MemLock(hBook);
+    PageRun(text, page);
+    MemUnlock(hBook);
+    BookFont(9, FALSE);
+    TextRGB(100, 100, 100);
+    PutField(buf, @StrBook, 0);
+    GrDrawText(gs, PG_L, PAGE_H - 46, buf, 0);
+    PutF(buf, @StrBook, 13, page + 1, nPages, 0);
+    GrDrawText(gs, PG_R - (sword) GrTextWidth(gs, buf, 0), PAGE_H - 46, buf, 0);
+}
+
+/***********************************************************************
+ *              UpdateBook
+ ***********************************************************************
+ * ZWECK:       Heft aus dem Blatt neu berechnen und umbrechen.
+ * RUECKGABE:   FALSE, wenn noch kein Brett da ist (mit Meldung)
+ ***********************************************************************/
+static Boolean
+UpdateBook(void)
+{
+    char *text;
+
+    if (!gBody) return FALSE;
+    if (!Analyse()) { Tell(@StrEmpty); return FALSE; }
+    PackPlates();
+    SumElectric();
+    CollectKinds();
+    if (!hBook) hBook = MemAlloc(BOOK_MAX, HF_SWAPABLE, 0);
+    if (!hBook) return FALSE;
+    text = MemLock(hBook);
+    BuildBook(text);
+    pgs = GrCreateState(0);                     /* nur zum Messen */
+    PageRun(text, 0xffff);
+    GrDestroyState(pgs);
+    MemUnlock(hBook);
+    bookBody = gBody;
+    @call GPBookPrint::MSG_PRINT_CONTROL_SET_TOTAL_PAGE_RANGE(1, nPages);
+    @call GPBookPrint::MSG_PRINT_CONTROL_SET_SELECTED_PAGE_RANGE(1, nPages);
+    if (bkFull) Tell(@StrFull);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Fenster "Bastelheft"
+ ***********************************************************************/
+@method GBookClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(BOOK_W, BOOK_H);
+}
+
+@method GBookClass, MSG_VIS_DRAW
+{
+    GrSetAreaColor(gstate, CF_RGB, 255, 255, 255);
+    GrFillRect(gstate, 0, 0, BOOK_W, BOOK_H);
+    if (!gBody || gBody != bookBody) return;
+    GrSaveState(gstate);
+    GrApplyScale(gstate, 0xc000, 0xc000);       /* 3/4 */
+    DrawPage(gstate, bookPage);
+    GrRestoreState(gstate);
+}
+
+/* Seite zeigen: Nummer, Kapitel und Inhalt nachfuehren, nach oben rollen */
+static void
+ShowPage(word page)
+{
+    char buf[30];
+    word i, c = 0;
+
+    if (page >= nPages) page = nPages - 1;
+    bookPage = page;
+    for (i = 0; i < NCHAPTER; i++) if (chapPage[i] <= page) c = i;
+    @call GPKChapter::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(c, FALSE);
+    PutF(buf, @StrBook, 13, page + 1, nPages, 0);
+    @call GPKPage::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(buf, VUM_NOW);
+    @call GPKView::MSG_GEN_VIEW_SCROLL_TOP();
+    @send GPKContent::MSG_VIS_INVALIDATE();
+}
+
+/* Heft neu berechnen und beim Kapitel chap aufschlagen */
+static void
+OpenBook(word chap)
+{
+    if (!UpdateBook()) return;
+    @call GPBookDialog::MSG_GEN_INTERACTION_INITIATE();
+    ShowPage(chapPage[chap]);
+}
+
+@method GProcessClass, MSG_GP_BOOK         { OpenBook(CH_TITLE); }
+@method GProcessClass, MSG_GP_BOOK_SHOP    { OpenBook(CH_SHOP); }
+@method GProcessClass, MSG_GP_BOOK_CHECK   { OpenBook(CH_CHECK); }
+@method GProcessClass, MSG_GP_BOOK_PREV    { if (nPages && bookPage) ShowPage(bookPage - 1); }
+@method GProcessClass, MSG_GP_BOOK_NEXT    { if (nPages) ShowPage(bookPage + 1); }
+@method GProcessClass, MSG_GP_BOOK_CHAPTER { if (nPages) ShowPage(chapPage[selection]); }
+
+/***********************************************************************
+ *              Drucken
+ ***********************************************************************/
+/* "Heft drucken...": erst neu berechnen, damit Inhalt und Seitenzahl
+ * stimmen, dann den Druckdialog zeigen */
+@method GProcessClass, MSG_GP_BOOK_PRINT
+{
+    if (!UpdateBook()) return;
+    @call GPBookPrint::MSG_PRINT_CONTROL_INITIATE_PRINT();
+}
+
+/* Name des Druckauftrags */
+@method GProcessClass, MSG_PRINT_GET_DOC_NAME
+{
+    char buf[60];
+
+    PutField(buf, @StrBook, 0);
+    @call printCtrlOD::MSG_PRINT_CONTROL_SET_DOC_NAME(buf);
+}
+
+/***********************************************************************
+ *              MSG_PRINT_START_PRINTING
+ ***********************************************************************
+ * ZWECK:       die gewaehlten Seiten des Bastelhefts drucken.
+ ***********************************************************************/
+@method GProcessClass, MSG_PRINT_START_PRINTING
+{
+    dword r;                                    /* oben erste, unten letzte Seite */
+    word  i;
+
+    /* Als Struktur kaeme das Ergebnis verstuemmelt an, darum als dword */
+    r = @call {GP_PAGE_RANGE_MSG} printCtrlOD::MSG_PRINT_CONTROL_GET_SELECTED_PAGE_RANGE();
+    for (i = (word) (r >> 16); i <= (word) r && i <= nPages; i++) {
+        if (!i) continue;
+        GrSaveState(gstate);
+        DrawPage(gstate, i - 1);
+        GrRestoreState(gstate);
+        GrNewPage(gstate, PEC_FORM_FEED);
+    }
+    @call printCtrlOD::MSG_PRINT_CONTROL_PRINTING_COMPLETED();
+}
+
+#pragma code_seg()

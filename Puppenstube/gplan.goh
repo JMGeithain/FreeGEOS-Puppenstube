@@ -1,0 +1,1072 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gplan.goh  -  Oberflaeche des eigenen Teils:
+ *                           Menue und Leiste "Puppenstube", Dialoge, Texte
+ *
+ *  Alle Befehle gehen an den Prozess (gcmd.goh und andere).
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/***********************************************************************
+ *              Texte, die das Programm selbst schreibt (ResEdit)
+ *
+ *  Listen sind durch | getrennt. %1 %2 %3 und ~1 ~2 ~3 sind Platzhalter
+ *  fuer Zahlen, siehe PutF() in gmath.goh.
+ ***********************************************************************/
+@start StringsUI, data;
+
+/* Zimmernamen; die Reihenfolge gehoert zu GTRoomName */
+@chunk char StrRooms[] = "|Wohnzimmer|K\237che|Esszimmer|Schlafzimmer|Kinderzimmer|"
+                         "Bad|Flur|Arbeitszimmer|Dachboden|Laden|Werkstatt|"
+                         "Keller|Stall";
+
+/* Statuszeile: Erklaerung je Werkzeug (T_NONE ... T_LAMP) */
+@chunk char StrHints[] =
+    "GeoDraw-Werkzeug aktiv. Zum Bauen ein Werkzeug der Leiste Puppenstube w\212hlen.|"
+    "Brett: von Anfang bis Ende ziehen (Ma\247e gelten f\237r die Brettmitte). Esc = fertig.|"
+    "Zimmer: von Ecke zu Ecke aufziehen, das Programm zeichnet vier Bretter.|"
+    "Durchgang: auf eine Wand klicken. In einem Boden wird es eine Treppen\232ffnung.|"
+    "Fenster: auf eine Wand oder Dachschr\212ge klicken.|"
+    "M\232bel: ins Zimmer klicken. Sie stellen sich auf den Boden.|"
+    "Ma\247: von einem Punkt zum anderen ziehen.|"
+    "Zimmername: in ein geschlossenes Zimmer klicken.|"
+    "Elektrik: Lampen in die Zimmer, die Stromquelle neben das Haus setzen, dann Verdrahten.";
+
+/* Statuszeile: Texte fuer die laufende Anzeige */
+@chunk char StrWords[] = "L\212nge |  Winkel |innen ~1 x ~2 cm, im Vorbild %3 cm hoch|"
+                         ", Ausschnitt ~1 x ~2 cm| ~1 x ~2 cm";
+/* Arten der Oeffnungen (DK_...) */
+@chunk char StrOpen[]  = "Durchgang|T\237r|Fenster|Treppen\232ffnung";
+
+@chunk char StrNoWall[]  = "Hier passt keine \205ffnung hin. Durchg\212nge brauchen eine Wand oder "
+                         "einen Boden, Fenster eine Wand oder Dachschr\212ge. Das Brett muss "
+                         "l\212nger sein als die \205ffnung.";
+@chunk char StrNotClosed[] = "Dieses Zimmer ist nicht ringsum von Brettern geschlossen.";
+@chunk char StrInWall[]  = "Bitte in das Zimmer klicken, nicht auf ein Brett.";
+@chunk char StrRescale[] = "Soll die vorhandene Zeichnung auf den neuen Ma\247stab "
+                         "umgerechnet werden?\r\rJa: alles beh\212lt seine wirkliche Gr\232\247e "
+                         "und wird auf dem Blatt gr\232\247er oder kleiner.\r"
+                         "Nein: die Zeichnung bleibt, wie sie ist; nur Neues bekommt "
+                         "den neuen Ma\247stab.";
+@chunk char StrSmall[]   = "Das Zimmer ist zu klein.";
+@chunk char StrEmpty[]   = "Es liegt noch kein Brett auf dem Blatt. Im Men\237 Puppenstube helfen "
+                         "\"Haus nach Ma\247\" und \"Beispielhaus einsetzen\".";
+@chunk char StrNoLamp[]  = "Es ist noch keine Lampe da. Lampen stehen in der Leiste und im "
+                         "Fenster M\232bel unter Elektrik.";
+@chunk char StrNoSource[] = "Es fehlt eine Stromquelle. Bitte Batteriefach, USB-Anschluss oder "
+                         "Netzteilbuchse neben das Haus setzen.";
+@chunk char StrFull[]    = "Der Plan ist zu gro\247 f\237r ein Bastelheft. Bitte auf zwei "
+                         "Dokumente verteilen.";
+
+/* Namen fuer Rueckgaengig */
+@chunk char UndoWall[]    = "Brett";
+@chunk char UndoRoom[]    = "Zimmer";
+@chunk char UndoOpening[] = "\205ffnung";
+@chunk char UndoSymbol[]  = "M\232bel";
+@chunk char UndoDim[]     = "Ma\247";
+@chunk char UndoArea[]    = "Zimmername";
+@chunk char UndoDrei[]    = "3D-Bild";
+@chunk char UndoHouse[]   = "Haus";
+@chunk char UndoWire[]    = "Verdrahten";
+
+/* Hinweise, wenn die Maus auf einem Werkzeug steht */
+@chunk char HelpWall[]   = "Brett ziehen";
+@chunk char HelpRoom[]   = "Zimmer aufziehen";
+@chunk char HelpDoor[]   = "Durchgang oder Treppen\232ffnung";
+@chunk char HelpWindow[] = "Fenster einsetzen";
+@chunk char HelpSymbol[] = "M\232bel einsetzen";
+@chunk char HelpDim[]    = "Ma\247 ziehen";
+@chunk char HelpArea[]   = "Zimmer benennen und messen";
+@chunk char HelpLamp[]   = "Lampe, Schalter oder Stromquelle einsetzen";
+
+/* Namen fuer "Werkzeugleisten einrichten": Gruppen und ihre Teile */
+@chunk char GNWall[]   = "Puppenstube: Brett";
+@chunk char GNRoom[]   = "Puppenstube: Zimmer";
+@chunk char GNArea[]   = "Puppenstube: Zimmername";
+@chunk char GNDoor[]   = "Puppenstube: Durchgang";
+@chunk char GNWindow[] = "Puppenstube: Fenster";
+@chunk char GNSymbol[] = "Puppenstube: M\232bel";
+@chunk char GNLamp[]   = "Puppenstube: Elektrik";
+@chunk char GNDim[]    = "Puppenstube: Ma\247";
+@chunk char GNAction[] = "Puppenstube: 3D, Heft, Einkauf, Pr\237fen";
+@chunk char GFTool[]   = "Werkzeug";
+@chunk char GFThick[]  = "Brettdicke";
+@chunk char GFName[]   = "Zimmername";
+@chunk char GFKind[]   = "Art";
+@chunk char GFWidth[]  = "Breite";
+@chunk char GFChoose[] = "Auswahl";
+@chunk char GFWire[]   = "Verdrahten";
+@chunk char GF3D[]     = "3D-Ansicht";
+@chunk char GFBook[]   = "Bastelheft";
+@chunk char GFShop[]   = "Einkaufsliste";
+@chunk char GFCheck[]  = "Pr\237fen";
+@end StringsUI;
+
+/***********************************************************************
+ *              Leiste "Puppenstube"
+ ***********************************************************************
+ * Jedes Werkzeug ist eine eigene Steuerung (GPlanControlClass) mit einer
+ * eigenen Werkzeuggruppe, genau wie die Leisten von GeoDraw. Dadurch
+ * laesst sich jede Gruppe mit "Werkzeugleisten einrichten" einzeln in eine
+ * andere Leiste oder in den schwebenden Werkzeugkasten setzen, und die
+ * Leisten koennen zwischen den Gruppen umbrechen.
+ ***********************************************************************/
+@start PlanUI;
+
+@object GenInteractionClass GPPlanBar = {
+    GI_comp = @GPWallTools, @GPRoomTools, @GPAreaTools, @GPDoorTools, @GPWindowTools,
+              @GPSymbolTools, @GPLampTools, @GPDimTools, @GPActionTools;
+    HINT_TOOLBOX;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_ALLOW_CHILDREN_TO_WRAP;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenToolGroupClass GPWallTools = {
+    GTGI_controller = @GPWallControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPRoomTools = {
+    GTGI_controller = @GPRoomControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPAreaTools = {
+    GTGI_controller = @GPAreaControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPDoorTools = {
+    GTGI_controller = @GPDoorControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPWindowTools = {
+    GTGI_controller = @GPWindowControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPSymbolTools = {
+    GTGI_controller = @GPSymbolControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPLampTools = {
+    GTGI_controller = @GPLampControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPDimTools = {
+    GTGI_controller = @GPDimControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass GPActionTools = {
+    GTGI_controller = @GPActionControl;
+    HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
+}
+
+/* die Steuerungen selbst; sie haben nur Werkzeuge, kein Menue */
+@object GenInteractionClass GPControls = {
+    GI_comp = @GPWallControl, @GPRoomControl, @GPAreaControl, @GPDoorControl,
+              @GPWindowControl, @GPSymbolControl, @GPLampControl, @GPDimControl, @GPActionControl;
+}
+@object GPlanControlClass GPWallControl = { GPCI_tool = T_WALL; }
+@object GPlanControlClass GPRoomControl = { GPCI_tool = T_ROOM; }
+@object GPlanControlClass GPAreaControl = { GPCI_tool = T_AREA; }
+@object GPlanControlClass GPDoorControl = { GPCI_tool = T_DOOR; }
+@object GPlanControlClass GPWindowControl = { GPCI_tool = T_WINDOW; }
+@object GPlanControlClass GPSymbolControl = { GPCI_tool = T_SYMBOL; }
+@object GPlanControlClass GPLampControl = { GPCI_tool = T_LAMP; }
+@object GPlanControlClass GPDimControl = { GPCI_tool = T_DIM; }
+@object GPlanControlClass GPActionControl = { GPCI_tool = T_ACTION; }
+
+@end PlanUI;
+
+/* Bausteine der Werkzeuggruppen. GEOS kopiert sie fuer jede Leiste, in der
+ * die Gruppe steht; darum ist jede ein eigener Block und am Anfang nicht
+ * benutzbar. Die aufklappenden Listen zeigen immer die aktuelle Wahl. */
+
+@start WallToolUI, notDetachable;
+@object GenItemGroupClass GTWallTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTWallItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTWallItem = {
+    GI_visMoniker = list { @GToolWallMoniker };
+    GII_identifier = T_WALL;
+    ATTR_GEN_FOCUS_HELP = @HelpWall;
+}
+@object GenItemGroupClass GTWallThick = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPW0, @GPW1, @GPW2, @GPW3, @GPW4, @GPW5, @GPW6,
+              @GPW7;
+    GIGI_selection = 6;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_WALL;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPW0 = { GI_visMoniker = "2 mm"; GII_identifier = 2; }
+@object GenItemClass GPW1 = { GI_visMoniker = "3 mm"; GII_identifier = 3; }
+@object GenItemClass GPW2 = { GI_visMoniker = "4 mm"; GII_identifier = 4; }
+@object GenItemClass GPW3 = { GI_visMoniker = "5 mm"; GII_identifier = 5; }
+@object GenItemClass GPW4 = { GI_visMoniker = "6 mm"; GII_identifier = 6; }
+@object GenItemClass GPW5 = { GI_visMoniker = "8 mm"; GII_identifier = 8; }
+@object GenItemClass GPW6 = { GI_visMoniker = "10 mm"; GII_identifier = 10; }
+@object GenItemClass GPW7 = { GI_visMoniker = "12 mm"; GII_identifier = 12; }
+@end WallToolUI;
+
+@start RoomToolUI, notDetachable;
+@object GenItemGroupClass GTRoomTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTRoomItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTRoomItem = {
+    GI_visMoniker = list { @GToolRoomMoniker };
+    GII_identifier = T_ROOM;
+    ATTR_GEN_FOCUS_HELP = @HelpRoom;
+}
+@object GenItemGroupClass GTRoomName = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPN0, @GPN1, @GPN2, @GPN3, @GPN4, @GPN5, @GPN6,
+              @GPN7, @GPN8, @GPN9, @GPN10, @GPN11, @GPN12, @GPN13;
+    GIGI_selection = 1;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_NAME;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPN0 = { GI_visMoniker = "Wohnzimmer"; GII_identifier = 1; }
+@object GenItemClass GPN1 = { GI_visMoniker = "K\237che"; GII_identifier = 2; }
+@object GenItemClass GPN2 = { GI_visMoniker = "Esszimmer"; GII_identifier = 3; }
+@object GenItemClass GPN3 = { GI_visMoniker = "Schlafzimmer"; GII_identifier = 4; }
+@object GenItemClass GPN4 = { GI_visMoniker = "Kinderzimmer"; GII_identifier = 5; }
+@object GenItemClass GPN5 = { GI_visMoniker = "Bad"; GII_identifier = 6; }
+@object GenItemClass GPN6 = { GI_visMoniker = "Flur"; GII_identifier = 7; }
+@object GenItemClass GPN7 = { GI_visMoniker = "Arbeitszimmer"; GII_identifier = 8; }
+@object GenItemClass GPN8 = { GI_visMoniker = "Dachboden"; GII_identifier = 9; }
+@object GenItemClass GPN9 = { GI_visMoniker = "Laden"; GII_identifier = 10; }
+@object GenItemClass GPN10 = { GI_visMoniker = "Werkstatt"; GII_identifier = 11; }
+@object GenItemClass GPN11 = { GI_visMoniker = "Keller"; GII_identifier = 12; }
+@object GenItemClass GPN12 = { GI_visMoniker = "Stall"; GII_identifier = 13; }
+@object GenItemClass GPN13 = { GI_visMoniker = "(ohne Namen)"; GII_identifier = 0; }
+@end RoomToolUI;
+
+@start AreaToolUI, notDetachable;
+@object GenItemGroupClass GTAreaTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTAreaItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTAreaItem = {
+    GI_visMoniker = list { @GToolAreaMoniker };
+    GII_identifier = T_AREA;
+    ATTR_GEN_FOCUS_HELP = @HelpArea;
+}
+@end AreaToolUI;
+
+@start DoorToolUI, notDetachable;
+@object GenItemGroupClass GTDoorTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTDoorItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTDoorItem = {
+    GI_visMoniker = list { @GToolDoorMoniker };
+    GII_identifier = T_DOOR;
+    ATTR_GEN_FOCUS_HELP = @HelpDoor;
+}
+@object GenItemGroupClass GTDoorKind = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPDK0, @GPDK1;
+    GIGI_selection = DK_OPEN;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_DOOR_KIND;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPDK0 = { GI_visMoniker = "Durchgang"; GII_identifier = DK_OPEN; }
+@object GenItemClass GPDK1 = { GI_visMoniker = "T\237r"; GII_identifier = DK_DOOR; }
+/* Breite des Vorbilds; am Modell wird sie verkleinert */
+@object GenItemGroupClass GTDoorWidth = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPD0, @GPD1, @GPD2, @GPD3, @GPD4, @GPD5, @GPD6;
+    GIGI_selection = 80;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_DOOR_WIDTH;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPD0 = { GI_visMoniker = "60 cm breit"; GII_identifier = 60; }
+@object GenItemClass GPD1 = { GI_visMoniker = "70 cm breit"; GII_identifier = 70; }
+@object GenItemClass GPD2 = { GI_visMoniker = "80 cm breit"; GII_identifier = 80; }
+@object GenItemClass GPD3 = { GI_visMoniker = "90 cm breit"; GII_identifier = 90; }
+@object GenItemClass GPD4 = { GI_visMoniker = "100 cm breit"; GII_identifier = 100; }
+@object GenItemClass GPD5 = { GI_visMoniker = "120 cm breit"; GII_identifier = 120; }
+@object GenItemClass GPD6 = { GI_visMoniker = "150 cm breit"; GII_identifier = 150; }
+@end DoorToolUI;
+/* Groesse des Vorbilds; Reihenfolge wie winCm[] in gtool.goh */
+
+@start WindowToolUI, notDetachable;
+@object GenItemGroupClass GTWindowTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTWindowItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTWindowItem = {
+    GI_visMoniker = list { @GToolWindowMoniker };
+    GII_identifier = T_WINDOW;
+    ATTR_GEN_FOCUS_HELP = @HelpWindow;
+}
+@object GenItemGroupClass GTWindowSize = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPF0, @GPF1, @GPF2, @GPF3, @GPF4, @GPF5;
+    GIGI_selection = 2;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_WIN_SIZE;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPF0 = { GI_visMoniker = "60 x 60 cm"; GII_identifier = 0; }
+@object GenItemClass GPF1 = { GI_visMoniker = "60 x 80 cm"; GII_identifier = 1; }
+@object GenItemClass GPF2 = { GI_visMoniker = "80 x 100 cm"; GII_identifier = 2; }
+@object GenItemClass GPF3 = { GI_visMoniker = "100 x 120 cm"; GII_identifier = 3; }
+@object GenItemClass GPF4 = { GI_visMoniker = "120 x 120 cm"; GII_identifier = 4; }
+@object GenItemClass GPF5 = { GI_visMoniker = "160 x 120 cm"; GII_identifier = 5; }
+@end WindowToolUI;
+
+@start SymbolToolUI, notDetachable;
+@object GenItemGroupClass GTSymbolTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTSymbolItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTSymbolItem = {
+    GI_visMoniker = list { @GToolSymbolMoniker };
+    GII_identifier = T_SYMBOL;
+    ATTR_GEN_FOCUS_HELP = @HelpSymbol;
+}
+@object GenTriggerClass GTSymbolButton = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = "M\232bel...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_OPEN_SYM;
+}
+@end SymbolToolUI;
+
+/* Die Nummern sind die Plaetze in syms[] (gsym.goh) */
+@start LampToolUI, notDetachable;
+@object GenItemGroupClass GTLampTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTLampItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTLampItem = {
+    GI_visMoniker = list { @GToolLampMoniker };
+    GII_identifier = T_LAMP;
+    ATTR_GEN_FOCUS_HELP = @HelpLamp;
+}
+@object GenItemGroupClass GTLampList = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPQ0, @GPQ1, @GPQ2, @GPQ3, @GPQ4, @GPQ5, @GPQ6,
+              @GPQ7, @GPQ8, @GPQ9, @GPQ10, @GPQ11, @GPQ12, @GPQ13;
+    GIGI_selection = 58;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_LAMP;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPQ0 = { GI_visMoniker = "Deckenlampe"; GII_identifier = 58; }
+@object GenItemClass GPQ1 = { GI_visMoniker = "Kronleuchter"; GII_identifier = 59; }
+@object GenItemClass GPQ2 = { GI_visMoniker = "Stehlampe"; GII_identifier = 60; }
+@object GenItemClass GPQ3 = { GI_visMoniker = "Tischlampe"; GII_identifier = 61; }
+@object GenItemClass GPQ4 = { GI_visMoniker = "Wandlampe"; GII_identifier = 62; }
+@object GenItemClass GPQ5 = { GI_visMoniker = "Kaminfeuer"; GII_identifier = 63; }
+@object GenItemClass GPQ6 = { GI_visMoniker = "Lichtleiste"; GII_identifier = 64; }
+@object GenItemClass GPQ7 = { GI_visMoniker = "Lichterkette"; GII_identifier = 65; }
+@object GenItemClass GPQ8 = { GI_visMoniker = "Au\247enlaterne"; GII_identifier = 66; }
+@object GenItemClass GPQ9 = { GI_visMoniker = "Schalter"; GII_identifier = 67; }
+@object GenItemClass GPQ10 = { GI_visMoniker = "Batteriefach 4,5 V"; GII_identifier = 68; }
+@object GenItemClass GPQ11 = { GI_visMoniker = "USB-Anschluss 5 V"; GII_identifier = 69; }
+@object GenItemClass GPQ12 = { GI_visMoniker = "Netzteilbuchse 12 V"; GII_identifier = 70; }
+@object GenItemClass GPQ13 = { GI_visMoniker = "Verteiler"; GII_identifier = 71; }
+@object GenTriggerClass GTLampWire = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = "Verdrahten";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_WIRE;
+}
+@end LampToolUI;
+
+@start DimToolUI, notDetachable;
+@object GenItemGroupClass GTDimTool = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GTDimItem;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;   /* nochmal klicken = aus */
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass GTDimItem = {
+    GI_visMoniker = list { @GToolDimMoniker };
+    GII_identifier = T_DIM;
+    ATTR_GEN_FOCUS_HELP = @HelpDim;
+}
+@end DimToolUI;
+
+/* Auswertung: gewoehnliche Knoepfe, kein Werkzeug */
+@start ActionToolUI, notDetachable;
+@object GenTriggerClass GTAction3D = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = "3D...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_OPEN_3D;
+}
+@object GenTriggerClass GTActionBook = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = "Bastelheft...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK;
+}
+@object GenTriggerClass GTActionShop = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = "Einkauf...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_SHOP;
+}
+@object GenTriggerClass GTActionCheck = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = "Pr\237fen...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_CHECK;
+}
+@end ActionToolUI;
+
+@start PlanUI;
+
+/* Statuszeile: Erklaerung des Werkzeugs, beim Ziehen die Masse */
+@object GenInteractionClass GPStatusLine = {
+    GI_comp = @GPStatus;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_LEFT_JUSTIFY_CHILDREN;
+}
+@object GenGlyphClass GPStatus = {
+    GI_visMoniker = " ";
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+
+/***********************************************************************
+ *              Menue "Puppenstube"
+ ***********************************************************************/
+@object GenInteractionClass GPPlanMenu = {
+    GI_visMoniker = 'P', "Puppenstube";
+    GI_comp = @GPToolMenu, @GPExactGroup, @GPResultGroup, @GPSettingGroup,
+              @GPOptGroup;
+    GII_visibility = GIV_POPUP;
+}
+/* dieselben Werkzeuge wie in der Leiste, mit Namen */
+@object GenInteractionClass GPToolMenu = {
+    GI_visMoniker = 'W', "Werkzeug";
+    GI_comp = @GPToolList2;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass GPToolList2 = {
+    GI_comp = @GPM0, @GPM1, @GPM2, @GPM3, @GPM4, @GPM5, @GPM6, @GPM7;
+    GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_TOOL;
+}
+@object GenItemClass GPM0 = { GI_visMoniker = 'B', "Brett"; GII_identifier = T_WALL; }
+@object GenItemClass GPM1 = { GI_visMoniker = 'Z', "Zimmer"; GII_identifier = T_ROOM; }
+@object GenItemClass GPM2 = { GI_visMoniker = 'n', "Zimmername"; GII_identifier = T_AREA; }
+@object GenItemClass GPM3 = { GI_visMoniker = 'D', "Durchgang"; GII_identifier = T_DOOR; }
+@object GenItemClass GPM4 = { GI_visMoniker = 'F', "Fenster"; GII_identifier = T_WINDOW; }
+@object GenItemClass GPM5 = { GI_visMoniker = 'M', "M\232bel"; GII_identifier = T_SYMBOL; }
+@object GenItemClass GPM6 = { GI_visMoniker = 'E', "Elektrik"; GII_identifier = T_LAMP; }
+@object GenItemClass GPM7 = { GI_visMoniker = 'a', "Ma\247"; GII_identifier = T_DIM; }
+
+@object GenInteractionClass GPExactGroup = {
+    GI_comp = @GPHouseDialog, @GPSampleTrigger, @GPWallDialog, @GPSymDialog,
+              @GPWireTrigger;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenTriggerClass GPSampleTrigger = {
+    GI_visMoniker = 'i', "Beispielhaus einsetzen";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_SAMPLE;
+}
+@object GenTriggerClass GPWireTrigger = {
+    GI_visMoniker = 'L', "Lampen verdrahten";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_WIRE;
+}
+/* Auswertung. Die Knoepfe gehen an den Prozess; er rechnet erst und
+ * oeffnet dann das Fenster (Fenster: PlanDlgUI). */
+@object GenInteractionClass GPResultGroup = {
+    GI_comp = @GP3DTrigger, @GPBookTrigger, @GPShopTrigger, @GPCheckTrigger,
+              @GPPrintTrigger, @GPBookPrint, @GP3DDialog, @GPBookDialog;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenTriggerClass GP3DTrigger = {
+    GI_visMoniker = '3', "3D-Ansicht...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_OPEN_3D;
+}
+@object GenTriggerClass GPBookTrigger = {
+    GI_visMoniker = 'f', "Bastelheft...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK;
+}
+@object GenTriggerClass GPShopTrigger = {
+    GI_visMoniker = 'k', "Einkaufsliste...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_SHOP;
+}
+@object GenTriggerClass GPCheckTrigger = {
+    GI_visMoniker = 'r', "Pr\237fen...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_CHECK;
+}
+@object GenTriggerClass GPPrintTrigger = {
+    GI_visMoniker = 'd', "Heft drucken...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_PRINT;
+}
+/* Druckdialog fuer das Bastelheft; er hat keinen eigenen Menuepunkt, weil
+ * vor dem Oeffnen das Heft berechnet wird (MSG_GP_BOOK_PRINT). Die
+ * Zeichnung selbst druckt GDPrintControl. */
+@object PrintControlClass GPBookPrint = {
+    GI_states = @default | GS_ENABLED;
+    PCI_attrs = @default & ~PCA_TEXT_MODE;
+    PCI_output = process;
+    PCI_docNameOutput = process;
+    PCI_docSizeInfo = { PAGE_W, PAGE_H, PT_PAPER,
+                        { PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN } };
+    ATTR_GEN_CONTROL_PROHIBIT_UI = (PRINTCF_PRINT_TRIGGER | PRINTCF_FAX_TRIGGER);
+}
+@object GenInteractionClass GPSettingGroup = {
+    GI_comp = @GPSetupDialog, @GPWallpMenu, @GPFloorMenu, @GPScaleMenu,
+              @GPGridMenu, @GPSnapMenu;
+    GII_visibility = GIV_SUB_GROUP;
+}
+
+/* Farben; die Reihenfolge gehoert zu wallpRGB[] in gobj.goh */
+@object GenInteractionClass GPWallpMenu = {
+    GI_visMoniker = 'p', "Tapete im 3D-Bild";
+    GI_comp = @GPWallpList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass GPWallpList = {
+    GI_comp = @GPA0, @GPA1, @GPA2, @GPA3, @GPA4, @GPA5, @GPA6,
+              @GPA7;
+    GIGI_selection = 0;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_WALLP;
+}
+@object GenItemClass GPA0 = { GI_visMoniker = 'C', "Creme"; GII_identifier = 0; }
+@object GenItemClass GPA1 = { GI_visMoniker = 'W', "Wei\247"; GII_identifier = 1; }
+@object GenItemClass GPA2 = { GI_visMoniker = 'R', "Rosa"; GII_identifier = 2; }
+@object GenItemClass GPA3 = { GI_visMoniker = 'H', "Hellblau"; GII_identifier = 3; }
+@object GenItemClass GPA4 = { GI_visMoniker = 'G', "Gr\237n"; GII_identifier = 4; }
+@object GenItemClass GPA5 = { GI_visMoniker = 'e', "Gelb"; GII_identifier = 5; }
+@object GenItemClass GPA6 = { GI_visMoniker = 'F', "Flieder"; GII_identifier = 6; }
+@object GenItemClass GPA7 = { GI_visMoniker = 'A', "Apricot"; GII_identifier = 7; }
+
+/* ... und zu floorRGB[] */
+@object GenInteractionClass GPFloorMenu = {
+    GI_visMoniker = 'o', "Boden im 3D-Bild";
+    GI_comp = @GPFloorList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass GPFloorList = {
+    GI_comp = @GPB0, @GPB1, @GPB2, @GPB3, @GPB4, @GPB5;
+    GIGI_selection = 0;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_FLOOR;
+}
+@object GenItemClass GPB0 = { GI_visMoniker = 'E', "Eiche"; GII_identifier = 0; }
+@object GenItemClass GPB1 = { GI_visMoniker = 'N', "Nussbaum"; GII_identifier = 1; }
+@object GenItemClass GPB2 = { GI_visMoniker = 'W', "Wei\247e Fliesen"; GII_identifier = 2; }
+@object GenItemClass GPB3 = { GI_visMoniker = 'B', "Blaue Fliesen"; GII_identifier = 3; }
+@object GenItemClass GPB4 = { GI_visMoniker = 'G', "Gr\237ner Teppich"; GII_identifier = 4; }
+@object GenItemClass GPB5 = { GI_visMoniker = 'R', "Roter Teppich"; GII_identifier = 5; }
+
+/* wie klein das Modell auf dem Blatt ist */
+@object GenInteractionClass GPScaleMenu = {
+    GI_visMoniker = 'c', "Zeichenma\247stab";
+    GI_comp = @GPScaleList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass GPScaleList = {
+    GI_comp = @GPS0, @GPS1, @GPS2, @GPS3, @GPS4, @GPS5;
+    GIGI_selection = DEF_SCALE;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_SCALE;
+}
+@object GenItemClass GPS0 = { GI_visMoniker = "1:1"; GII_identifier = 1; }
+@object GenItemClass GPS1 = { GI_visMoniker = "1:2"; GII_identifier = 2; }
+@object GenItemClass GPS2 = { GI_visMoniker = "1:4"; GII_identifier = 4; }
+@object GenItemClass GPS3 = { GI_visMoniker = "1:5"; GII_identifier = 5; }
+@object GenItemClass GPS4 = { GI_visMoniker = "1:8"; GII_identifier = 8; }
+@object GenItemClass GPS5 = { GI_visMoniker = "1:10"; GII_identifier = 10; }
+
+/* sichtbares Gitter in Massen des Modells */
+@object GenInteractionClass GPGridMenu = {
+    GI_visMoniker = 'G', "Gitter";
+    GI_comp = @GPGridList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass GPGridList = {
+    GI_comp = @GPG0, @GPG1, @GPG2, @GPG3, @GPG4;
+    GIGI_selection = 50;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_GRID;
+}
+@object GenItemClass GPG0 = { GI_visMoniker = 'k', "kein Gitter"; GII_identifier = 0; }
+@object GenItemClass GPG1 = { GI_visMoniker = "1 cm"; GII_identifier = 10; }
+@object GenItemClass GPG2 = { GI_visMoniker = "2 cm"; GII_identifier = 20; }
+@object GenItemClass GPG3 = { GI_visMoniker = "5 cm"; GII_identifier = 50; }
+@object GenItemClass GPG4 = { GI_visMoniker = "10 cm"; GII_identifier = 100; }
+
+/* auf welche Vielfachen Laengen und Abstaende einrasten */
+@object GenInteractionClass GPSnapMenu = {
+    GI_visMoniker = 'E', "Einrasten auf";
+    GI_comp = @GPSnapList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass GPSnapList = {
+    GI_comp = @GPR0, @GPR1, @GPR2, @GPR3, @GPR4, @GPR5;
+    GIGI_selection = 5;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_SNAP;
+}
+@object GenItemClass GPR0 = { GI_visMoniker = "1 mm"; GII_identifier = 1; }
+@object GenItemClass GPR1 = { GI_visMoniker = "2 mm"; GII_identifier = 2; }
+@object GenItemClass GPR2 = { GI_visMoniker = "5 mm"; GII_identifier = 5; }
+@object GenItemClass GPR3 = { GI_visMoniker = "1 cm"; GII_identifier = 10; }
+@object GenItemClass GPR4 = { GI_visMoniker = "2 cm"; GII_identifier = 20; }
+@object GenItemClass GPR5 = { GI_visMoniker = "5 cm"; GII_identifier = 50; }
+
+@object GenInteractionClass GPOptGroup = {
+    GI_comp = @GPOptList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenBooleanGroupClass GPOptList = {
+    GI_comp = @GPO0, @GPO1, @GPO2, @GPO3, @GPO4;
+    GBGI_selectedBooleans = OP_DEFAULT;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_GP_SET_OPTS;
+}
+@object GenBooleanClass GPO0 = { GI_visMoniker = 'N', "Nur rechtwinklig zeichnen"; GBI_identifier = OP_ORTHO; }
+@object GenBooleanClass GPO1 = { GI_visMoniker = 'A', "An Brettern fangen";        GBI_identifier = OP_SNAP; }
+@object GenBooleanClass GPO2 = { GI_visMoniker = 'S', "Stelle M\232bel auf den Boden"; GBI_identifier = OP_FLOOR; }
+@object GenBooleanClass GPO3 = { GI_visMoniker = 'Z', "Zimmer beschriften";        GBI_identifier = OP_ROOMLABEL; }
+@object GenBooleanClass GPO4 = { GI_visMoniker = 'b', "Farbige M\232bel";             GBI_identifier = OP_COLOR; }
+
+@end PlanUI;
+
+/***********************************************************************
+ *              Dialoge
+ ***********************************************************************/
+@start PlanDlgUI;
+
+/* Haus nach Mass: legt alle Bretter und Zimmernamen auf einmal an */
+@object GenInteractionClass GPHouseDialog = {
+    GI_visMoniker = 'H', "Haus nach Ma\247";
+    GI_comp = @GPHWidth, @GPHClear, @GPHFloors, @GPHRooms,
+              @GPHRoofBox, @GPHNote, @GPHNote2, @GPHOk;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+}
+@object GenValueClass GPHWidth = {
+    GI_visMoniker = 'B', "Breite au\247en (cm):";
+    GVLI_minimum = MakeWWFixed(15);
+    GVLI_maximum = MakeWWFixed(200);
+    GVLI_value = MakeWWFixed(80);
+    GVLI_increment = MakeWWFixed(5);
+}
+@object GenValueClass GPHClear = {
+    GI_visMoniker = 'h', "Lichte H\232he je Geschoss (cm):";
+    GVLI_minimum = MakeWWFixed(8);
+    GVLI_maximum = MakeWWFixed(60);
+    GVLI_value = MakeWWFixed(24);
+    GVLI_increment = MakeWWFixed(1);
+}
+@object GenValueClass GPHFloors = {
+    GI_visMoniker = 'G', "Geschosse:";
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(5);
+    GVLI_value = MakeWWFixed(2);
+    GVLI_increment = MakeWWFixed(1);
+}
+@object GenValueClass GPHRooms = {
+    GI_visMoniker = 'Z', "Zimmer je Geschoss:";
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(5);
+    GVLI_value = MakeWWFixed(2);
+    GVLI_increment = MakeWWFixed(1);
+}
+@object GenInteractionClass GPHRoofBox = {
+    GI_visMoniker = "Dach:";
+    GI_comp = @GPHRoof;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+@object GenItemGroupClass GPHRoof = {
+    GI_comp = @GPHR0, @GPHR1, @GPHR2;
+    GIGI_selection = 0;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenItemClass GPHR0 = { GI_visMoniker = "Satteldach"; GII_identifier = 0; }
+@object GenItemClass GPHR1 = { GI_visMoniker = "Flachdach"; GII_identifier = 1; }
+@object GenItemClass GPHR2 = { GI_visMoniker = "oben offen"; GII_identifier = 2; }
+@object GenGlyphClass GPHNote = { GI_visMoniker = "Im Ma\247stab 1:12 sind 24 cm eine \237bliche Zimmerh\232he, bei 1:6 etwa 45 cm."; }
+@object GenGlyphClass GPHNote2 = { GI_visMoniker = "Die Brettdicke kommt aus der Leiste, die Tiefe aus \"Abmessungen und Material\"."; }
+@object GenTriggerClass GPHOk = {
+    GI_visMoniker = 's', "Haus einsetzen";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_HOUSE_APPLY;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* Masse und Material des ganzen Dokuments */
+@object GenInteractionClass GPSetupDialog = {
+    GI_visMoniker = 'u', "Abmessungen und Material";
+    GI_comp = @GPUDollBox, @GPUDepth, @GPUBack, @GPUMatBox,
+              @GPUPlateW, @GPUPlateH, @GPUNote, @GPUOk;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+}
+@object GenInteractionClass GPUDollBox = {
+    GI_visMoniker = "Puppenma\247stab:";
+    GI_comp = @GPUDoll;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+@object GenItemGroupClass GPUDoll = {
+    GI_comp = @GPUD0, @GPUD1, @GPUD2, @GPUD3, @GPUD4, @GPUD5;
+    GIGI_selection = 12;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPUD0 = { GI_visMoniker = "1:6 (Ankleidepuppen, 29 cm)"; GII_identifier = 6; }
+@object GenItemClass GPUD1 = { GI_visMoniker = "1:10"; GII_identifier = 10; }
+@object GenItemClass GPUD2 = { GI_visMoniker = "1:12 (\237blich)"; GII_identifier = 12; }
+@object GenItemClass GPUD3 = { GI_visMoniker = "1:16"; GII_identifier = 16; }
+@object GenItemClass GPUD4 = { GI_visMoniker = "1:18 (Lundby)"; GII_identifier = 18; }
+@object GenItemClass GPUD5 = { GI_visMoniker = "1:24"; GII_identifier = 24; }
+@object GenValueClass GPUDepth = {
+    GI_visMoniker = 'T', "Tiefe des Hauses (cm):";
+    GVLI_minimum = MakeWWFixed(5);
+    GVLI_maximum = MakeWWFixed(80);
+    GVLI_value = MakeWWFixed(29);
+    GVLI_increment = MakeWWFixed(1);
+}
+@object GenValueClass GPUBack = {
+    GI_visMoniker = 'R', "R\237ckwand, Dicke (mm):";
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(12);
+    GVLI_value = MakeWWFixed(3);
+    GVLI_increment = MakeWWFixed(1);
+}
+@object GenInteractionClass GPUMatBox = {
+    GI_visMoniker = "Material:";
+    GI_comp = @GPUMat;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+@object GenItemGroupClass GPUMat = {
+    GI_comp = @GPUM0, @GPUM1, @GPUM2, @GPUM3;
+    GIGI_selection = 0;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPUM0 = { GI_visMoniker = "Sperrholz"; GII_identifier = 0; }
+@object GenItemClass GPUM1 = { GI_visMoniker = "MDF"; GII_identifier = 1; }
+@object GenItemClass GPUM2 = { GI_visMoniker = "Graupappe"; GII_identifier = 2; }
+@object GenItemClass GPUM3 = { GI_visMoniker = "Leimholz"; GII_identifier = 3; }
+@object GenValueClass GPUPlateW = {
+    GI_visMoniker = 'P', "Platte, lange Seite (cm):";
+    GVLI_minimum = MakeWWFixed(20);
+    GVLI_maximum = MakeWWFixed(280);
+    GVLI_value = MakeWWFixed(120);
+    GVLI_increment = MakeWWFixed(10);
+}
+@object GenValueClass GPUPlateH = {
+    GI_visMoniker = 'k', "Platte, kurze Seite (cm):";
+    GVLI_minimum = MakeWWFixed(10);
+    GVLI_maximum = MakeWWFixed(210);
+    GVLI_value = MakeWWFixed(60);
+    GVLI_increment = MakeWWFixed(10);
+}
+@object GenGlyphClass GPUNote = { GI_visMoniker = "Vorhandene M\232bel behalten beim Wechsel des Puppenma\247stabs ihre Gr\232\247e."; }
+@object GenTriggerClass GPUOk = {
+    GI_visMoniker = 'W', "Werte \237bernehmen";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_SETUP_APPLY;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* Brett nach Mass: schliesst an das Ende des letzten Bretts an */
+@object GenInteractionClass GPWallDialog = {
+    GI_visMoniker = 't', "Brett nach Ma\247";
+    GI_comp = @GPLLength, @GPLDirBox, @GPLAngle, @GPLNote, @GPLOk;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+}
+@object GenValueClass GPLLength = {
+    GI_visMoniker = 'L', "L\212nge (mm):";
+    GVLI_minimum = MakeWWFixed(5);
+    GVLI_maximum = MakeWWFixed(3000);
+    GVLI_value = MakeWWFixed(300);
+    GVLI_increment = MakeWWFixed(5);
+}
+@object GenInteractionClass GPLDirBox = {
+    GI_visMoniker = "Richtung:";
+    GI_comp = @GPLDir;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+@object GenItemGroupClass GPLDir = {
+    GI_comp = @GPL0, @GPL1, @GPL2, @GPL3, @GPL4;
+    GIGI_selection = 0;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenItemClass GPL0 = { GI_visMoniker = "rechts"; GII_identifier = 0; }
+@object GenItemClass GPL1 = { GI_visMoniker = "unten"; GII_identifier = 1; }
+@object GenItemClass GPL2 = { GI_visMoniker = "links"; GII_identifier = 2; }
+@object GenItemClass GPL3 = { GI_visMoniker = "oben"; GII_identifier = 3; }
+@object GenItemClass GPL4 = { GI_visMoniker = "Winkel"; GII_identifier = 4; }
+@object GenValueClass GPLAngle = {
+    GI_visMoniker = 'W', "Winkel (Grad, 0 = rechts, 90 = oben):";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(359);
+    GVLI_value = MakeWWFixed(45);
+    GVLI_increment = MakeWWFixed(5);
+}
+@object GenGlyphClass GPLNote = { GI_visMoniker = "Das Brett beginnt am Ende des letzten Bretts, sonst in der Blattmitte."; }
+@object GenTriggerClass GPLOk = {
+    GI_visMoniker = 'z', "Brett zeichnen";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_WALL_APPLY;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* Katalog: Gruppe und Stueck waehlen, Groesse anpassen, dann ins Blatt
+ * klicken. Das Fenster kann offen bleiben. */
+@object GenInteractionClass GPSymDialog = {
+    GI_visMoniker = 'M', "M\232bel und mehr";
+    GI_comp = @GPYCatBox, @GPYMain, @GPYNote;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+}
+@object GenInteractionClass GPYCatBox = {
+    GI_visMoniker = "Gruppe:";
+    GI_comp = @GPYCat;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+@object GenItemGroupClass GPYCat = {
+    GI_comp = @GPC0, @GPC1, @GPC2, @GPC3, @GPC4, @GPC5, @GPC6;
+    GIGI_selection = 0;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_CATEGORY;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPC0 = { GI_visMoniker = "Wohnen und Essen"; GII_identifier = 0; }
+@object GenItemClass GPC1 = { GI_visMoniker = "K\237che"; GII_identifier = 1; }
+@object GenItemClass GPC2 = { GI_visMoniker = "Schlafen und Kind"; GII_identifier = 2; }
+@object GenItemClass GPC3 = { GI_visMoniker = "Bad und Flur"; GII_identifier = 3; }
+@object GenItemClass GPC4 = { GI_visMoniker = "Deko und Bewohner"; GII_identifier = 4; }
+@object GenItemClass GPC5 = { GI_visMoniker = "Fenster, T\237ren, Treppen"; GII_identifier = 5; }
+@object GenItemClass GPC6 = { GI_visMoniker = "Elektrik"; GII_identifier = 6; }
+@object GenInteractionClass GPYMain = {
+    GI_comp = @GPYList, @GPYRight;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenDynamicListClass GPYList = {
+    GIGI_selection = 0;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_SET_SYMBOL;
+    GDLI_queryMsg = MSG_GP_SYM_QUERY;
+    HINT_ITEM_GROUP_SCROLLABLE;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 24, SST_LINES_OF_TEXT | 10, 10 };
+}
+@object GenInteractionClass GPYRight = {
+    GI_comp = @GPYView, @GPYWidth, @GPYHeight;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+}
+@object GenViewClass GPYView = {
+    GVI_content = @GPYPreview;
+    GVI_attrs = @default & ~GVA_FOCUSABLE;
+    GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
+    GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
+    HINT_FIXED_SIZE = { SST_PIXELS | PREV_W, SST_PIXELS | PREV_H, 0 };
+}
+@object GenValueClass GPYWidth = {
+    GI_visMoniker = 'B', "Breite am Modell (mm):";
+    GVLI_minimum = MakeWWFixed(2);
+    GVLI_maximum = MakeWWFixed(1500);
+    GVLI_value = MakeWWFixed(100);
+    GVLI_increment = MakeWWFixed(1);
+    GVLI_destination = process;
+    GVLI_applyMsg = MSG_GP_SET_SYM_W;
+}
+@object GenValueClass GPYHeight = {
+    GI_visMoniker = 'H', "H\232he am Modell (mm):";
+    GVLI_minimum = MakeWWFixed(2);
+    GVLI_maximum = MakeWWFixed(1500);
+    GVLI_value = MakeWWFixed(100);
+    GVLI_increment = MakeWWFixed(1);
+    GVLI_destination = process;
+    GVLI_applyMsg = MSG_GP_SET_SYM_H;
+}
+@object GenGlyphClass GPYNote = { GI_visMoniker = "St\237ck w\212hlen, dann ins Zimmer klicken."; }
+
+/* Bastelheft: eine Seite in 3/4 der Druckgroesse; blaettern, zum Kapitel
+ * springen, drucken */
+@object GenInteractionClass GPBookDialog = {
+    GI_visMoniker = "Bastelheft";
+    GI_comp = @GPKTop, @GPKView, @GPKPrint;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_NOT_USER_INITIATABLE;
+}
+@object GenInteractionClass GPKTop = {
+    GI_comp = @GPKChapter, @GPKPrev, @GPKNext, @GPKPage;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_CENTER_CHILDREN_VERTICALLY;
+}
+/* die Reihenfolge gehoert zu den Kapiteln CH_... in gtext.goh */
+@object GenItemGroupClass GPKChapter = {
+    GI_comp = @GPKC0, @GPKC1, @GPKC2, @GPKC3, @GPKC4, @GPKC5, @GPKC6;
+    GIGI_selection = 0;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_BOOK_CHAPTER;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPKC0 = { GI_visMoniker = "Titelblatt"; GII_identifier = 0; }
+@object GenItemClass GPKC1 = { GI_visMoniker = "Einkaufsliste"; GII_identifier = 1; }
+@object GenItemClass GPKC2 = { GI_visMoniker = "Zuschnitt"; GII_identifier = 2; }
+@object GenItemClass GPKC3 = { GI_visMoniker = "Bauschritte"; GII_identifier = 3; }
+@object GenItemClass GPKC4 = { GI_visMoniker = "M\232bel"; GII_identifier = 4; }
+@object GenItemClass GPKC5 = { GI_visMoniker = "Elektrik"; GII_identifier = 5; }
+@object GenItemClass GPKC6 = { GI_visMoniker = "Pr\237fung"; GII_identifier = 6; }
+@object GenTriggerClass GPKPrev = {
+    GI_visMoniker = 'Z', "Zur\237ck";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_PREV;
+}
+@object GenTriggerClass GPKNext = {
+    GI_visMoniker = 'e', "Weiter";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_NEXT;
+}
+@object GenGlyphClass GPKPage = {
+    GI_visMoniker = "Seite 1";
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 16, 0, 0 };
+}
+@object GenViewClass GPKView = {
+    GVI_content = @GPKContent;
+    GVI_attrs = @default & ~GVA_FOCUSABLE;
+    GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
+    GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_SCROLLABLE;
+    GVI_docBounds = { 0, 0, BOOK_W, BOOK_H };
+    GVI_increment = { 20, 40 };
+    HINT_FIXED_SIZE = { SST_PIXELS | BOOK_W, SST_PIXELS | 330, 0 };
+}
+@object GenTriggerClass GPKPrint = {
+    GI_visMoniker = 'd', "Heft drucken...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_BOOK_PRINT;
+    HINT_SEEK_REPLY_BAR;
+}
+
+/* 3D-Ansicht: das Fenster kann offen bleiben */
+@object GenInteractionClass GP3DDialog = {
+    GI_visMoniker = "3D-Ansicht";
+    GI_comp = @GPDView, @GPDTools, @GPDRedraw, @GPDInsert;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_NOT_USER_INITIATABLE;
+}
+@object GenViewClass GPDView = {
+    GVI_content = @GPDContent;
+    GVI_attrs = @default & ~GVA_FOCUSABLE;
+    GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
+    GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
+    HINT_FIXED_SIZE = { SST_PIXELS | DREI_W, SST_PIXELS | DREI_H, 0 };
+}
+@object GenInteractionClass GPDTools = {
+    GI_comp = @GPDLeft, @GPDRight, @GPDTilt, @GPDOpts;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_CENTER_CHILDREN_VERTICALLY;
+}
+@object GenTriggerClass GPDLeft = {
+    GI_visMoniker = 'l', "Nach links";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_3D_LEFT;
+}
+@object GenTriggerClass GPDRight = {
+    GI_visMoniker = 'r', "Nach rechts";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_3D_RIGHT;
+}
+@object GenItemGroupClass GPDTilt = {
+    GI_comp = @GPDT0, @GPDT1, @GPDT2;
+    GIGI_selection = 12;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_GP_3D_TILT;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass GPDT0 = { GI_visMoniker = "Blick flach"; GII_identifier = 4; }
+@object GenItemClass GPDT1 = { GI_visMoniker = "Blick mittel"; GII_identifier = 12; }
+@object GenItemClass GPDT2 = { GI_visMoniker = "Blick steil"; GII_identifier = 30; }
+@object GenBooleanGroupClass GPDOpts = {
+    GI_comp = @GPDFurn;
+    GBGI_selectedBooleans = 1;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_GP_3D_OPTS;
+}
+@object GenBooleanClass GPDFurn = { GI_visMoniker = 'M', "M\232bel"; GBI_identifier = 1; }
+@object GenTriggerClass GPDRedraw = {
+    GI_visMoniker = 'N', "Neu zeichnen";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_3D_REDRAW;
+    HINT_SEEK_REPLY_BAR;
+}
+@object GenTriggerClass GPDInsert = {
+    GI_visMoniker = 'e', "Ins Blatt einsetzen";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GP_3D_INSERT;
+    HINT_SEEK_REPLY_BAR;
+}
+
+@end PlanDlgUI;
+
+@start PrevUI;
+@object GPrevClass GPYPreview = {}
+@object GDreiClass GPDContent = {}
+@object GBookClass GPKContent = {}
+@end PrevUI;

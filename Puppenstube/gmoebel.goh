@@ -1,0 +1,175 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gmoebel.goh  -  Bauteile der Moebel
+ *
+ *  MakeFurniture() rechnet aus Breite, Hoehe, Tiefe und Bauweise eines
+ *  Stuecks seine Teile aus: wie viele, wie lang, wie breit, woraus. Das
+ *  Bastelheft druckt sie, die Einkaufsliste zaehlt das Material zusammen.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/* Werkstoffe */
+#define U_WOOD      0           /* Plaettchen: a x b */
+#define U_STRIP     1           /* Leiste: Laenge a */
+#define U_FABRIC    2           /* Stoff: a x b */
+#define U_FOAM      3           /* Schaumstoff: a x b */
+#define U_FOIL      4           /* klare Folie: a x b */
+#define NUNIT       5
+
+typedef struct {
+    byte name;                  /* Nummer in StrMake */
+    byte unit;                  /* U_... */
+    word n;                     /* Anzahl */
+    word a, b;                  /* Masse in mm */
+} MakePart;
+
+#define MAXMAKE     10
+static MakePart mk[MAXMAKE];
+static word     nMk;
+
+#pragma code_seg("MakeCode")
+
+/* Dicke des Holzes fuer Moebel und Staerke der Leisten in mm, passend zum
+ * Puppenmassstab */
+static word
+FurnTh(void)
+{
+    return (dollScale <= 8) ? 5 : (dollScale <= 12) ? 3 : 2;
+}
+
+static word
+StripTh(void)
+{
+    return (dollScale <= 8) ? 10 : (dollScale <= 12) ? 5 : 3;
+}
+
+/* ein Bauteil eintragen */
+static void
+Mk(byte name, byte unit, word n, sdword a, sdword b)
+{
+    MakePart *p;
+
+    if (nMk >= MAXMAKE || !n) return;
+    p = &mk[nMk++];
+    p->name = name;
+    p->unit = unit;
+    p->n = n;
+    p->a = (word) ((a < 1) ? 1 : a);
+    p->b = (word) ((b < 1) ? 1 : b);
+}
+
+/***********************************************************************
+ *              MakeFurniture
+ ***********************************************************************
+ * ZWECK:       Bauteile eines Stuecks nach mk[] schreiben.
+ * PARAMETER:   id    Nummer in syms[]
+ *              w, h  Breite und Hoehe am Modell in mm
+ *              d     Tiefe
+ * HINWEIS:     Die erste Zahl von Mk() ist die Nummer in StrMake
+ *              (gtext.goh).
+ ***********************************************************************/
+static void
+MakeFurniture(word id, sdword w, sdword h, sdword d)
+{
+    const SymDef *s = &syms[id];
+    word  t = FurnTh(), l = StripTh();
+    word  p = s->p, q = s->q;
+
+    nMk = 0;
+    switch (s->make) {
+        case MK_CASE:
+            Mk(0, U_WOOD, 2, h, d);
+            Mk(1, U_WOOD, 2, w - 2 * t, d);
+            Mk(2, U_WOOD, 1, w, h);
+            Mk(3, U_WOOD, p, w - 2 * t, d - t);
+            Mk(4, U_WOOD, q, (q > 3) ? h / 2 : h, w / ((q > 3) ? 2 : q ? q : 1));
+            break;
+        case MK_DRAW:
+            Mk(0, U_WOOD, 2, h, d);
+            Mk(1, U_WOOD, 2, w - 2 * t, d);
+            Mk(2, U_WOOD, 1, w, h);
+            Mk(5, U_WOOD, q, w - 2, h / q - 1);
+            break;
+        case MK_TABLE:
+            Mk(6, U_WOOD, 1, w, d);
+            Mk(7, U_STRIP, 4, h - t, 0);
+            Mk(8, U_STRIP, 2, w * 9 / 10 - 2 * l, 0);
+            Mk(9, U_STRIP, 2, d * 9 / 10 - 2 * l, 0);
+            break;
+        case MK_CHAIR:
+            Mk(10, U_WOOD, 1, w, d);
+            Mk(11, U_WOOD, 1, w, h / 4);
+            Mk(12, U_STRIP, 2, h, 0);
+            Mk(13, U_STRIP, 2, h / 2 - t, 0);
+            break;
+        case MK_BED:
+            if (p > 1) Mk(35, U_STRIP, 4, h, 0);
+            else {
+                Mk(14, U_WOOD, 1, d, h);
+                Mk(15, U_WOOD, 1, d, h * 2 / 3);
+            }
+            Mk(16, U_WOOD, 2 * p, w - 2 * t, h / (3 * p));
+            Mk(17, U_WOOD, p, w - 2 * t, d);
+            Mk(18, U_FOAM, p, w - 2 * t, d - 2);
+            Mk(21, U_FABRIC, p, w + 40, 2 * d + 40);
+            break;
+        case MK_SOFA:
+            Mk(19, U_WOOD, 2, w - 2 * l, d);
+            Mk(22, U_WOOD, 1, w - 2 * l, h / 2);
+            Mk(11, U_WOOD, 1, w - 2 * l, h);
+            Mk(20, U_WOOD, 2, d, h * 2 / 3);
+            Mk(36, U_FOAM, 2, w - 2 * l, d / 2);
+            Mk(21, U_FABRIC, 1, w * 2 + 40, h * 2 + d * 2);
+            break;
+        case MK_BOX:
+            Mk(0, U_WOOD, 2, h, d);
+            Mk(1, U_WOOD, 2, w - 2 * t, d);
+            Mk(22, U_WOOD, 2, w, h);
+            break;
+        case MK_SHELF:
+            Mk(23, U_WOOD, 1, w, d);
+            Mk(24, U_WOOD, 2, d * 2 / 3, d * 2 / 3);
+            break;
+        case MK_PLATE:
+            Mk(25, U_WOOD, 1, w, h);
+            break;
+        case MK_CLOTH:
+            if (p) {                            /* Vorhang: doppelte Weite */
+                Mk(26, U_FABRIC, 2, w, h + 20);
+                Mk(34, U_STRIP, 1, w + 10, 0);
+            } else {
+                Mk(26, U_FABRIC, 1, w, d);
+            }
+            break;
+        case MK_FRAME:
+            Mk(27, U_STRIP, 4, h, 0);
+            Mk(28, U_STRIP, 4, w - 2 * l, 0);
+            Mk(29, U_FOIL, 1, w - l, h - l);
+            Mk(30, U_STRIP, p, h - 2 * l, 0);
+            break;
+        case MK_DOOR:
+            Mk(31, U_WOOD, 1, w - 2 * l - 2, h - l - 2);
+            Mk(27, U_STRIP, 2, h, 0);
+            Mk(28, U_STRIP, 1, w - 2 * l, 0);
+            break;
+        case MK_STAIR:
+            Mk(32, U_WOOD, 2, RootL((dword) (w * w) + (dword) (h * h)), h / p + 2 * t);
+            Mk(33, U_WOOD, p, d - 2 * t, w / p + t);
+            break;
+        case MK_LADDER:
+            if (q) {                            /* Gelaender: Leisten quer */
+                Mk(34, U_STRIP, 2, w, 0);
+                Mk(30, U_STRIP, p, h - 2 * l, 0);
+            } else {
+                Mk(34, U_STRIP, 2, h, 0);
+                Mk(30, U_STRIP, p, w - l, 0);
+            }
+            break;
+    }
+}
+
+#pragma code_seg()

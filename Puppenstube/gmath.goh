@@ -1,0 +1,238 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gmath.goh  -  Rechnen: Millimeter <-> Punkte, Laengen,
+ *                           Zahlen als Text
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#pragma code_seg("MathCode")
+
+/* 1 mm auf dem Papier = 2,834646 Punkt, mal 65536 */
+#define PT_PER_MM   185771L
+
+/***********************************************************************
+ *              PtFromMm
+ ***********************************************************************
+ * ZWECK:       Wirkliche Laenge auf das Blatt umrechnen.
+ * PARAMETER:   mm  Laenge in Millimetern
+ * RUECKGABE:   Punkte (16.16)
+ * VORGEHEN:    mm / Massstab = Papier-mm. Ganzer Teil und Rest werden
+ *              getrennt umgerechnet, damit 32 Bit reichen und bei
+ *              langen Waenden kein Millimeter verlorengeht.
+ ***********************************************************************/
+static WWFixedAsDWord
+PtFromMm(sdword mm)
+{
+    sdword s = gScale, q, r;
+    Boolean neg = mm < 0;
+
+    if (neg) mm = -mm;
+    q = mm / s;
+    r = mm % s;
+    q = q * PT_PER_MM + (r * PT_PER_MM + s / 2) / s;
+    return neg ? -q : q;
+}
+
+/* Umkehrung: Punkte auf dem Blatt -> Millimeter in Wirklichkeit */
+static sdword
+MmFromPt(WWFixedAsDWord pt)
+{
+    sdword s = gScale, p = (sdword) pt, q, r;
+    Boolean neg = p < 0;
+
+    if (neg) p = -p;
+    q = p / PT_PER_MM;
+    r = p % PT_PER_MM;
+    q = q * s + (r * s + PT_PER_MM / 2) / PT_PER_MM;
+    return neg ? -q : q;
+}
+
+/* auf ein Vielfaches des Fangrasters runden (mm) */
+static sdword
+SnapMm(sdword mm)
+{
+    sdword s = snapMm;
+
+    if (mm < 0) return -(((-mm + s / 2) / s) * s);
+    return ((mm + s / 2) / s) * s;
+}
+
+/* Betrag. WWFixedAsDWord ist ohne Vorzeichen, die Werte darin haben aber
+ * eins; darum stehen ueberall die Umwandlungen nach (sdword). */
+static WWFixedAsDWord
+AbsW(WWFixedAsDWord v)
+{
+    return ((sdword) v < 0) ? -(sdword) v : v;
+}
+
+/***********************************************************************
+ *              Hypot
+ ***********************************************************************
+ * ZWECK:       Laenge des Vektors (dx, dy).
+ * VORGEHEN:    Quadrate wuerden 16.16 sprengen. Deshalb: groessere Seite
+ *              mal Wurzel aus 1 + (kleinere/groessere)^2. Bei waag-
+ *              rechten und senkrechten Strecken ist das Ergebnis genau.
+ * HINWEIS:     GrSqrRootWWFixed liefert fuer Zahlen unter 2 immer 1.
+ *              Darum erst mal 4096 nehmen und die Wurzel durch 64 teilen.
+ ***********************************************************************/
+static WWFixedAsDWord
+Hypot(WWFixedAsDWord dx, WWFixedAsDWord dy)
+{
+    WWFixedAsDWord a = AbsW(dx), b = AbsW(dy), t;
+
+    if (a < b) { t = a; a = b; b = t; }
+    if (b == 0) return a;
+    t = GrUDivWWFixed(b, a);
+    t = MakeWWFixed(1) + GrMulWWFixed(t, t);            /* 1 bis 2 */
+    return GrMulWWFixed(a, GrSqrRootWWFixed(t << 12) >> 6);
+}
+
+/* Skalarprodukt. Hat b die Laenge 1, ist es die Laenge des Schattens von
+ * a auf b - so werden Lage und Abstand an Waenden gemessen. */
+static WWFixedAsDWord
+Dot(FPt *a, FPt *b)
+{
+    return GrMulWWFixed(a->x, b->x) + GrMulWWFixed(a->y, b->y);
+}
+
+/* Punkt r = a + t * u: von a aus die Strecke t in Richtung u gehen */
+static void
+Along(FPt *r, FPt *a, FPt *u, WWFixedAsDWord t)
+{
+    r->x = a->x + GrMulWWFixed(u->x, t);
+    r->y = a->y + GrMulWWFixed(u->y, t);
+}
+
+/***********************************************************************
+ *              Zahlen als Text
+ ***********************************************************************
+ * Alle Funktionen haengen an p an und geben das neue Ende zurueck, so
+ * lassen sie sich aneinanderreihen.
+ ***********************************************************************/
+/* Text anhaengen */
+static char *
+PutS(char *p, const char *s)
+{
+    while (*s) *p++ = *s++;
+    *p = 0;
+    return p;
+}
+
+/* ganze Zahl mit mindestens minDigits Stellen (vorn Nullen). Die Ziffern
+ * entstehen von hinten, darum der Zwischenspeicher. */
+static char *
+PutN(char *p, dword v, word minDigits)
+{
+    char  buf[12];
+    word  n = 0;
+
+    do {
+        buf[n++] = '0' + (char) (v % 10);
+        v /= 10;
+    } while (v || n < minDigits);
+    while (n) *p++ = buf[--n];
+    *p = 0;
+    return p;
+}
+
+/* Zentimeter, mit einer Stelle nur, wenn noetig: 600 mm -> "60",
+ * 85 -> "8,5" */
+static char *
+PutCm(char *p, sdword mm)
+{
+    if (mm < 0) { *p++ = '-'; mm = -mm; }
+    p = PutN(p, mm / 10, 1);
+    if (mm % 10) {
+        *p++ = ',';
+        p = PutN(p, mm % 10, 1);
+    }
+    return p;
+}
+
+/* Feld n einer mit | getrennten Textliste anhaengen */
+static char *
+PutField(char *p, optr list, word n)
+{
+    char *s;
+
+    MemLock(OptrToHandle(list));
+    s = LMemDeref(list);
+    while (n && *s) if (*s++ == '|') n--;
+    while (*s && *s != '|') *p++ = *s++;
+    *p = 0;
+    MemUnlock(OptrToHandle(list));
+    return p;
+}
+
+/***********************************************************************
+ *              PutF
+ ***********************************************************************
+ * ZWECK:       Feld einer Textliste anhaengen und Zahlen einsetzen.
+ * PARAMETER:   p      Ende des bisherigen Textes
+ *              list   Textliste, Felder durch | getrennt
+ *              n      Nummer des Felds
+ *              a,b,c  Werte fuer die Platzhalter
+ * PLATZHALTER: %1 %2 %3  Zahl            (a, b, c)
+ *              ~1 ~2 ~3  Millimeter, als Zentimeter geschrieben
+ *              ^         neuer Absatz im Bastelheft (siehe gtext.goh)
+ ***********************************************************************/
+static char *
+PutF(char *p, optr list, word n, sdword a, sdword b, sdword c)
+{
+    char *s, k;
+    sdword v;
+
+    MemLock(OptrToHandle(list));
+    s = LMemDeref(list);
+    while (n && *s) if (*s++ == '|') n--;
+    for (; *s && *s != '|'; s++) {
+        k = s[1];
+        if ((*s == '%' || *s == '~') && k >= '1' && k <= '3') {
+            v = (k == '1') ? a : (k == '2') ? b : c;
+            p = (*s == '~') ? PutCm(p, v) : PutN(p, (v < 0) ? 0 : v, 1);
+            s++;
+        } else if (*s == '^') {
+            *p++ = '\r';
+            *p++ = '>';
+        } else {
+            *p++ = *s;
+        }
+    }
+    *p = 0;
+    MemUnlock(OptrToHandle(list));
+    return p;
+}
+
+/* Millimeter mal Richtung (16.16, Betrag hoechstens 1), gerundet */
+static sdword
+MulDir(sdword mm, WWFixedAsDWord dir)
+{
+    return (mm * ((sdword) dir >> 2) + 8192) >> 14;
+}
+
+static sdword
+AbsL(sdword v)
+{
+    return (v < 0) ? -v : v;
+}
+
+/* ganzzahlige Wurzel */
+static sdword
+RootL(dword v)
+{
+    dword r = 0, b = 0x40000000;
+
+    while (b > v) b >>= 2;
+    while (b) {
+        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; }
+        else r >>= 1;
+        b >>= 2;
+    }
+    return (sdword) r;
+}
+
+#pragma code_seg()

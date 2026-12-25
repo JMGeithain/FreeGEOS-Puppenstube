@@ -1,0 +1,141 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gplatte.goh  -  Bretter auf Platten aus dem Baumarkt
+ *                             verteilen (Zuschnittplan)
+ *
+ *  VORGEHEN
+ *    Fuer jede Holzdicke getrennt: Teile nach der Breite ordnen, die
+ *    breitesten zuerst, und in Streifen nebeneinander legen. Passt ein
+ *    Teil in keinen Streifen, beginnt ein neuer; passt der auf keine
+ *    Platte, kommt eine neue Platte dazu. Streifen lassen sich mit
+ *    durchgehenden Schnitten saegen.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#define MAXPLACE    110         /* Teile auf allen Platten */
+#define MAXPLATE    24
+#define MAXSTRIP    60
+#define KERF        4           /* Schnittfuge in mm */
+#define PART_BACK   0xff        /* die Rueckwand */
+#define NO_PLATE    0xff        /* zu gross fuer die Platte */
+
+typedef struct {
+    byte part;                  /* Nummer in parts[] oder PART_BACK */
+    byte plate;                 /* Nummer der Platte oder NO_PLATE */
+    word x, y, w, h;            /* Lage in mm */
+    word th;
+} Placed;
+
+typedef struct {
+    byte plate;
+    word y, h, x;               /* Streifen: Lage, Breite, belegt bis x */
+} Strip;
+
+static Placed placed[MAXPLACE];
+static word   nPlaced;
+static word   plateTh[MAXPLATE];        /* Dicke jeder Platte */
+static word   plateUsed[MAXPLATE];      /* belegt bis y */
+static word   nPlates;
+static word   nTooBig;                  /* Teile, die auf keine Platte passen */
+static word   nBack;                    /* Streifen der Rueckwand */
+static sdword backW;                    /* Breite eines Streifens in mm */
+
+#pragma code_seg("PlateCode")
+
+/* ein Teil vormerken; w liegt laengs der Platte */
+static void
+AddPlaced(byte part, sdword w, sdword h, word th)
+{
+    Placed *p;
+    sdword t;
+
+    if (nPlaced >= MAXPLACE) return;
+    /* zu lang oder zu breit? Dann hochkant versuchen */
+    if (w > plateW || h > plateH) { t = w; w = h; h = t; }
+    p = &placed[nPlaced++];
+    p->part = part;
+    p->plate = (w > plateW || h > plateH) ? NO_PLATE : 0;
+    p->w = (word) w;
+    p->h = (word) h;
+    p->x = p->y = 0;
+    p->th = th;
+    if (p->plate == NO_PLATE) nTooBig++;
+}
+
+/***********************************************************************
+ *              PackPlates
+ ***********************************************************************
+ * ZWECK:       placed[] und nPlates nach parts[] neu berechnen. Setzt
+ *              Analyse() voraus.
+ ***********************************************************************/
+static void
+PackPlates(void)
+{
+    static Strip strip[MAXSTRIP];
+    static byte  done[MAXPLACE];
+    word   i, j, k, ns = 0, best;
+    Placed *p;
+    Strip  *s;
+
+    nPlaced = nPlates = nTooBig = 0;
+    for (i = 0; i < nParts; i++)
+        for (k = 0; k < parts[i].n; k++)
+            AddPlaced((byte) i, parts[i].len, depthMm, parts[i].th);
+    /* Rueckwand: passt sie nicht auf eine Platte, wird sie in bis zu sechs
+     * senkrechte Streifen geteilt */
+    for (nBack = 1; ; nBack++) {
+        backW = (hX1 - hX0 + nBack - 1) / nBack;
+        if ((backW <= plateW && hY1 - hY0 <= plateH) ||
+            (backW <= plateH && hY1 - hY0 <= plateW) || nBack == 6) break;
+    }
+    for (k = 0; k < nBack; k++) AddPlaced(PART_BACK, backW, hY1 - hY0, backMm);
+    memset(done, 0, sizeof(done));
+    for (k = 0; k < nPlaced; k++) {
+        /* naechstes: breitestes, bei Gleichstand laengstes */
+        best = MAXPLACE;
+        for (i = 0; i < nPlaced; i++) {
+            if (done[i]) continue;
+            if (best == MAXPLACE || placed[i].h > placed[best].h ||
+                (placed[i].h == placed[best].h && placed[i].w > placed[best].w)) best = i;
+        }
+        done[best] = 1;
+        p = &placed[best];
+        if (p->plate == NO_PLATE) continue;
+        /* in einen vorhandenen Streifen */
+        for (j = 0; j < ns; j++) {
+            s = &strip[j];
+            if (plateTh[s->plate] == p->th && p->h <= s->h && s->x + p->w <= plateW) break;
+        }
+        if (j == ns) {
+            /* neuer Streifen auf einer vorhandenen oder neuen Platte */
+            for (i = 0; i < nPlates; i++)
+                if (plateTh[i] == p->th && plateUsed[i] + p->h <= plateH) break;
+            if (ns == MAXSTRIP || (i == nPlates && nPlates == MAXPLATE)) {
+                p->plate = NO_PLATE;
+                nTooBig++;
+                continue;
+            }
+            if (i == nPlates) {
+                plateTh[i] = p->th;
+                plateUsed[i] = 0;
+                nPlates++;
+            }
+            s = &strip[ns++];
+            s->plate = (byte) i;
+            s->y = plateUsed[i];
+            s->h = p->h;
+            s->x = 0;
+            plateUsed[i] += p->h + KERF;
+        }
+        p->plate = s->plate;
+        p->x = s->x;
+        p->y = s->y;
+        s->x += p->w + KERF;
+    }
+}
+
+#pragma code_seg()

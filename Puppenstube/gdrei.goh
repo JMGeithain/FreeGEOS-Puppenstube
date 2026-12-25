@@ -1,0 +1,515 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  DATEI:     gdrei.goh  -  3D-Ansicht des offenen Hauses
+ *
+ *  KOORDINATEN
+ *    x nach rechts, z nach oben, y von der Rueckwand (0) nach vorn (Tiefe
+ *    des Hauses); alles in Millimetern. Der Betrachter steht vor der
+ *    offenen Seite.
+ *
+ *  VORGEHEN
+ *    1. Jedes Brett und jedes Moebel ist ein Viereck in der x-z-Ebene,
+ *       das sich von y0 bis y1 in die Tiefe erstreckt (Solid).
+ *    2. Zuerst die Rueckwand, dann alle Koerper von hinten nach vorn:
+ *       Zwischen zwei Koerpern, die sich nicht durchdringen, liegt immer
+ *       eine Ebene. Was von ihr aus nicht auf der Seite des Auges
+ *       liegt, wird zuerst gezeichnet (MustPrecede).
+ *    3. Von jedem Koerper werden die Seiten gemalt, die das Auge sieht;
+ *       auf der Vorderseite der Moebel ihre Ansicht aus dem Katalog.
+ *    Alles in ganzen Zahlen; ein Koprozessor ist nicht noetig.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+#define MAXSOLID    170
+#define PROJ        4096L       /* Einheit der Projektion */
+#define NO_SYM      0xffff
+
+typedef struct {
+    sword  x[4], z[4];          /* Ecken, gegen den Uhrzeigersinn */
+    sword  y0, y1;              /* hinten, vorn */
+    word   id;                  /* Nummer in syms[] oder NO_SYM */
+    byte   col;                 /* Farbe der Seiten */
+    byte   top;                 /* Farbe der Oberseite */
+} Solid;
+
+static Solid  solid[MAXSOLID];
+static word   nSolid;
+static byte   before[MAXSOLID][(MAXSOLID + 7) / 8];     /* Bit j von i:
+                                         * j muss vor i gezeichnet werden */
+static sdword eyeX, eyeY, eyeZ;         /* Auge */
+static sdword midX, midY, midZ;         /* Punkt, auf den es schaut */
+static sdword eyeR;                     /* Abstand */
+static WWFixedAsDWord cA, sA, cT, sT;   /* Cosinus, Sinus: Drehung, Neigung */
+static sdword prMinX, prMaxX, prMinY, prMaxY;   /* Bildausschnitt */
+static sdword prNum, prDen;             /* Vergroesserung */
+static sword  prCx, prCy;               /* Bildmitte */
+static GStateHandle dgs;
+
+#pragma code_seg("DreiCode")
+
+/* Flaechenfarbe eines GState setzen */
+static void
+AreaRGB(GStateHandle gs, byte c, word shade)
+{
+    byte q[3];
+
+    GetColor(c, shade, q);
+    GrSetAreaColor(gs, CF_RGB, q[0], q[1], q[2]);
+}
+
+/* Raumpunkt -> Projektion, noch ohne Vergroesserung */
+static void
+Project(sdword x, sdword y, sdword z, sdword *px, sdword *py)
+{
+    sdword r, f, d, h;
+
+    x -= midX;
+    y -= midY;
+    z -= midZ;
+    r = MulDir(x, cA) - MulDir(y, sA);          /* nach rechts */
+    f = MulDir(x, sA) + MulDir(y, cA);          /* zum Betrachter hin */
+    d = eyeR - MulDir(f, cT) - MulDir(z, sT);   /* Entfernung */
+    h = MulDir(z, cT) - MulDir(f, sT);          /* nach oben */
+    if (d < 50) d = 50;
+    *px = r * PROJ / d;
+    *py = -h * PROJ / d;
+}
+
+/* Raumpunkt -> Bildpunkt */
+static void
+Point3(sdword x, sdword y, sdword z, Point *p)
+{
+    sdword px, py;
+
+    Project(x, y, z, &px, &py);
+    p->P_x = prCx + (sword) ((px - (prMinX + prMaxX) / 2) * prNum / prDen);
+    p->P_y = prCy + (sword) ((py - (prMinY + prMaxY) / 2) * prNum / prDen);
+}
+
+/* Vieleck fuellen und umranden */
+static void
+Fill3(Point *q, word n, byte col, word shade)
+{
+    AreaRGB(dgs, col, shade);
+    GrFillPolygon(dgs, ODD_EVEN, q, n);
+    GrDrawPolygon(dgs, q, n);
+}
+
+/***********************************************************************
+ *              Koerper zusammenstellen
+ ***********************************************************************/
+/* Koerper aus einem Rechteck; x, y0, y1 in Blattkoordinaten (y abwaerts) */
+static Solid *
+BoxSolid(sdword xl, sdword yt, sdword xr, sdword yb, sdword d0, sdword d1)
+{
+    Solid *s = &solid[nSolid];
+
+    s->x[0] = s->x[3] = (sword) xl;
+    s->x[1] = s->x[2] = (sword) xr;
+    s->z[0] = s->z[1] = (sword) -yb;
+    s->z[2] = s->z[3] = (sword) -yt;
+    s->y0 = (sword) d0;
+    s->y1 = (sword) d1;
+    s->id = NO_SYM;
+    s->top = C_NONE;
+    nSolid++;
+    return s;
+}
+
+static void
+CollectSolids(void)
+{
+    word   i, w, h, d;
+    Board  *b;
+    Piece  *p;
+    Solid  *s;
+    sdword nx, ny, len, half, y0;
+
+    nSolid = 0;
+    for (i = 0; i < nBoards; i++) {
+        b = &boards[i];
+        half = b->th / 2;
+        if (b->dir == BD_HORIZ) {
+            s = BoxSolid(b->x0 - b->e0, b->y0 - half, b->x1 + b->e1, b->y0 + b->th - half, 0, depthMm);
+            s->top = C_FLOOR;
+            s->col = C_WOOD;
+        } else if (b->dir == BD_VERT) {
+            s = BoxSolid(b->x0 - half, b->y0 - b->e0, b->x0 + b->th - half, b->y1 + b->e1, 0, depthMm);
+            s->col = C_WALLP;
+        } else {
+            /* Dach: um die halbe Dicke nach oben und unten versetzt */
+            len = BoardLen(b);
+            nx = (b->y1 - b->y0) * b->th / 2 / len;
+            ny = (b->x1 - b->x0) * b->th / 2 / len;
+            s = BoxSolid(0, 0, 0, 0, 0, depthMm);
+            s->x[0] = (sword) (b->x0 - nx); s->z[0] = (sword) -(b->y0 + ny);
+            s->x[1] = (sword) (b->x1 - nx); s->z[1] = (sword) -(b->y1 + ny);
+            s->x[2] = (sword) (b->x1 + nx); s->z[2] = (sword) -(b->y1 - ny);
+            s->x[3] = (sword) (b->x0 + nx); s->z[3] = (sword) -(b->y0 - ny);
+            s->col = s->top = C_ROOF;
+        }
+    }
+    for (i = 0; furn3 && i < nPieces && nSolid < MAXSOLID; i++) {
+        p = &pieces[i];
+        /* Stromquelle, Schalter und Verteiler sitzen hinten am Haus */
+        if (syms[p->id].flags & (SF_POWER | SF_PART)) continue;
+        SymSize(p->id, &w, &h, &d);
+        if (d >= depthMm) d = depthMm - 1;
+        y0 = (syms[p->id].place == P_MID || syms[p->id].place == P_CEIL) ? (depthMm - d) / 2 : 0;
+        s = BoxSolid(p->x - p->w / 2, p->y - p->h / 2, p->x + (p->w + 1) / 2, p->y + p->h / 2,
+                     y0, y0 + d);
+        s->id = p->id;
+        s->col = syms[p->id].col;
+        if (syms[p->id].flags & SF_FLAT) {
+            /* nur die Ansicht: ein duenner Koerper in der Mitte */
+            s->y0 = (sword) (y0 + d / 2);
+            s->y1 = s->y0 + 1;
+        } else {
+            s->top = s->col;
+        }
+    }
+}
+
+/***********************************************************************
+ *              MustPrecede
+ ***********************************************************************
+ * ZWECK:       Reihenfolge zweier Koerper.
+ * RUECKGABE:   1: a zuerst, -1: b zuerst, 0: gleichgueltig
+ * VORGEHEN:    Alle Ebenen pruefen, die a und b trennen. Liegt das Auge auf
+ *              der Seite von b, muss a zuerst gezeichnet werden, und
+ *              umgekehrt. Sind sich zwei Ebenen nicht einig, verdeckt
+ *              keiner den anderen; eine Reihenfolge zu verlangen, wuerde
+ *              dann nur zu Zirkelschluessen fuehren.
+ ***********************************************************************/
+#define VOTE_FIRST  1           /* der erste Koerper zuerst */
+#define VOTE_SECOND 2
+
+/* Ebenen durch die vier Kanten von a: liegt b ganz ausserhalb? */
+static byte
+SideVotes(Solid *a, Solid *b)
+{
+    word   i, k;
+    sdword nx, nz, v, tol;
+    byte   votes = 0;
+
+    for (i = 0; i < 4; i++) {
+        k = (i + 1) & 3;
+        nx = (sdword) a->z[k] - a->z[i];        /* Normale nach aussen */
+        nz = (sdword) a->x[i] - a->x[k];
+        tol = (AbsL(nx) + AbsL(nz)) * 3;        /* 3 mm Spiel */
+        for (k = 0; k < 4; k++) {
+            v = ((sdword) b->x[k] - a->x[i]) * nx + ((sdword) b->z[k] - a->z[i]) * nz;
+            if (v < -tol) break;
+        }
+        if (k < 4) continue;                    /* trennt nicht */
+        v = (eyeX - a->x[i]) * nx + (eyeZ - a->z[i]) * nz;
+        votes |= (v > 0) ? VOTE_FIRST : VOTE_SECOND;
+    }
+    return votes;
+}
+
+static sword
+MustPrecede(Solid *a, Solid *b)
+{
+    byte votes, v;
+
+    votes = SideVotes(a, b);
+    v = SideVotes(b, a);                        /* hier ist b der erste */
+    if (v & VOTE_FIRST)  votes |= VOTE_SECOND;
+    if (v & VOTE_SECOND) votes |= VOTE_FIRST;
+    if (a->y1 <= b->y0 + 1) votes |= (eyeY > b->y0) ? VOTE_FIRST : VOTE_SECOND;
+    if (b->y1 <= a->y0 + 1) votes |= (eyeY > a->y0) ? VOTE_SECOND : VOTE_FIRST;
+    if (votes == VOTE_FIRST) return 1;
+    if (votes == VOTE_SECOND) return -1;
+    if (votes) return 0;
+    /* sie durchdringen sich: was weiter vorn endet, kommt zuletzt */
+    return (a->y1 < b->y1) ? 1 : (a->y1 > b->y1) ? -1 : 0;
+}
+
+/***********************************************************************
+ *              Zeichnen
+ ***********************************************************************/
+/* Ansicht eines Moebels auf die Vorderseite seines Koerpers malen */
+static void
+Face3(Solid *s)
+{
+    static const sbyte cs[12] = { 100, 87, 50, 0, -50, -87, -100, -87, -50, 0, 50, 87 };
+    const SymEl *e;
+    Point  q[12];
+    word   i, k;
+    sdword w = s->x[1] - s->x[0], h = s->z[2] - s->z[0], x0, z0, x1, z1, x;
+
+    for (e = syms[s->id].el; e->t != E_END; e++) {
+        if (e->t == E_BOX) continue;
+        x0 = s->x[0] + w * e->x1 / 100;
+        x1 = s->x[0] + w * e->x2 / 100;
+        z0 = s->z[2] - h * e->y1 / 100;
+        z1 = s->z[2] - h * e->y2 / 100;
+        if (e->t == E_LINE) {
+            Point3(x0, s->y1, z0, &q[0]);
+            Point3(x1, s->y1, z1, &q[1]);
+            GrDrawLine(dgs, q[0].P_x, q[0].P_y, q[1].P_x, q[1].P_y);
+        } else if (e->t == E_ACROSS) {
+            for (k = 1; k <= e->f; k++) {
+                x = x0 + (x1 - x0) * k / (e->f + 1);
+                Point3(x, s->y1, z0, &q[0]);
+                Point3(x, s->y1, z1, &q[1]);
+                GrDrawLine(dgs, q[0].P_x, q[0].P_y, q[1].P_x, q[1].P_y);
+            }
+        } else if (e->f == C_NONE) {
+            continue;
+        } else if (e->t == E_ELL) {
+            for (i = 0; i < 12; i++)
+                Point3((x0 + x1) / 2 + (x1 - x0) * cs[i] / 200, s->y1,
+                       (z0 + z1) / 2 + (z0 - z1) * cs[(i + 9) % 12] / 200, &q[i]);
+            Fill3(q, 12, e->f, 100);
+        } else {
+            Point3(x0, s->y1, z0, &q[0]);
+            Point3(x1, s->y1, z0, &q[1]);
+            Point3(x1, s->y1, z1, &q[2]);
+            Point3(x0, s->y1, z1, &q[3]);
+            Fill3(q, 4, e->f, 100);
+        }
+    }
+}
+
+static void
+DrawSolid(Solid *s)
+{
+    word   i, k, shade;
+    sdword nx, nz;
+    Point  q[4];
+    byte   col;
+
+    /* vier Seiten; nur bei echten Koerpern */
+    for (i = 0; i < 4 && s->y1 > s->y0 + 1; i++) {
+        k = (i + 1) & 3;
+        nx = (sdword) s->z[k] - s->z[i];
+        nz = (sdword) s->x[i] - s->x[k];
+        if ((eyeX - s->x[i]) * nx + (eyeZ - s->z[i]) * nz <= 0) continue;
+        Point3(s->x[i], s->y0, s->z[i], &q[0]);
+        Point3(s->x[k], s->y0, s->z[k], &q[1]);
+        Point3(s->x[k], s->y1, s->z[k], &q[2]);
+        Point3(s->x[i], s->y1, s->z[i], &q[3]);
+        /* oben hell, seitlich mittel, unten (Zimmerdecke) weiss */
+        col = s->col;
+        shade = 88;
+        if (AbsL(nz) > AbsL(nx) / 2) {
+            shade = 100;
+            if (nz > 0) { if (s->top != C_NONE) col = s->top; }
+            else if (s->id == NO_SYM) { col = C_WHT; shade = 94; }
+        }
+        Fill3(q, 4, col, shade);
+    }
+    if (s->id != NO_SYM) { Face3(s); return; }
+    for (i = 0; i < 4; i++) Point3(s->x[i], s->y1, s->z[i], &q[i]);
+    Fill3(q, 4, C_WOOD, 92);                    /* Schnittkante des Bretts */
+}
+
+/* Rueckwand: Rechteck und unter jeder Dachschraege ein Dreieck */
+static void
+DrawBack(void)
+{
+    word   i;
+    Board  *b;
+    Point  q[4];
+    sdword low;
+
+    GrSetLineMaskSys(dgs, SDM_0);
+    Point3(hX0, 0, -hEave, &q[0]);
+    Point3(hX1, 0, -hEave, &q[1]);
+    Point3(hX1, 0, -hY1, &q[2]);
+    Point3(hX0, 0, -hY1, &q[3]);
+    Fill3(q, 4, C_WALLP, 100);
+    for (i = 0; i < nBoards; i++) {
+        b = &boards[i];
+        if (b->dir != BD_SLANT) continue;
+        low = (b->y0 > b->y1) ? b->y0 : b->y1;
+        Point3(b->x0, 0, -b->y0, &q[0]);
+        Point3(b->x1, 0, -b->y1, &q[1]);
+        Point3(b->x1, 0, -low, &q[2]);
+        Point3(b->x0, 0, -low, &q[3]);
+        Fill3(q, 4, C_WALLP, 96);
+    }
+    GrSetLineMaskSys(dgs, SDM_100);
+}
+
+/* Auge und Bildausschnitt festlegen */
+static void
+SetCamera(word w, word h)
+{
+    word   k;
+    sdword px, py;
+    WWFixedAsDWord a = MakeWWFixed((ang3 < 0) ? 360 + ang3 : ang3);
+
+    cA = GrQuickCosine(a);
+    sA = GrQuickSine(a);
+    cT = GrQuickCosine(MakeWWFixed(tilt3));
+    sT = GrQuickSine(MakeWWFixed(tilt3));
+    midX = (hX0 + hX1) / 2;
+    midY = depthMm / 2;
+    midZ = -(hY0 + hY1) / 2;
+    eyeR = ((hX1 - hX0) + (hY1 - hY0)) * 3 / 2 + depthMm * 2;
+    eyeX = midX + MulDir(MulDir(eyeR, cT), sA);
+    eyeY = midY + MulDir(MulDir(eyeR, cT), cA);
+    eyeZ = midZ + MulDir(eyeR, sT);
+    prMinX = prMinY = 0x7fffffff;
+    prMaxX = prMaxY = -0x7fffffff;
+    for (k = 0; k < 8; k++) {                   /* Ecken des Umrisses */
+        Project((k & 1) ? hX0 : hX1, (k & 2) ? 0 : depthMm, (k & 4) ? -hY0 : -hY1, &px, &py);
+        if (px < prMinX) prMinX = px;
+        if (px > prMaxX) prMaxX = px;
+        if (py < prMinY) prMinY = py;
+        if (py > prMaxY) prMaxY = py;
+    }
+    prCx = w / 2;
+    prCy = h / 2;
+    /* das engere der beiden Masse bestimmt die Vergroesserung */
+    if ((prMaxX - prMinX) * (h - 12) > (prMaxY - prMinY) * (w - 12)) {
+        prNum = w - 12;
+        prDen = prMaxX - prMinX;
+    } else {
+        prNum = h - 12;
+        prDen = prMaxY - prMinY;
+    }
+    if (prDen < 1) prDen = 1;
+}
+
+/***********************************************************************
+ *              Draw3D
+ ***********************************************************************
+ * ZWECK:       Haus in ein Feld von w x h Punkten zeichnen. Setzt
+ *              Analyse() voraus.
+ ***********************************************************************/
+static void
+Draw3D(GStateHandle gs, word w, word h)
+{
+    static byte drawn[MAXSOLID];
+    word   i, j, step, pick;
+    sword  r;
+
+    if (!nBoards) return;
+    dgs = gs;
+    CollectSolids();
+    SetCamera(w, h);
+    GrSetLineWidth(gs, 0);
+    GrSetAreaMaskSys(gs, SDM_100);
+    GrSetLineMaskSys(gs, SDM_100);
+    GrSetLineColor(gs, CF_RGB, 70, 60, 50);
+    DrawBack();
+
+    memset(before, 0, sizeof(before));
+    memset(drawn, 0, sizeof(drawn));
+    for (i = 0; i < nSolid; i++)
+        for (j = 0; j < i; j++) {
+            r = MustPrecede(&solid[i], &solid[j]);
+            if (r > 0) before[j][i >> 3] |= 1 << (i & 7);
+            if (r < 0) before[i][j >> 3] |= 1 << (j & 7);
+        }
+    for (step = 0; step < nSolid; step++) {
+        /* ein Koerper, vor dem nichts Offenes mehr kommt; verdecken sich
+         * mehrere im Kreis, der erste offene */
+        pick = MAXSOLID;
+        for (i = 0; i < nSolid; i++) {
+            if (drawn[i]) continue;
+            if (pick == MAXSOLID) pick = i;
+            for (j = 0; j < nSolid; j++)
+                if (!drawn[j] && (before[i][j >> 3] & (1 << (j & 7)))) break;
+            if (j == nSolid) { pick = i; break; }
+        }
+        drawn[pick] = 1;
+        DrawSolid(&solid[pick]);
+    }
+}
+
+/***********************************************************************
+ *              Fenster "3D-Ansicht"
+ ***********************************************************************/
+@method GDreiClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(DREI_W, DREI_H);
+}
+
+@method GDreiClass, MSG_VIS_DRAW
+{
+    if (gBody && Analyse()) Draw3D(gstate, DREI_W, DREI_H);
+}
+
+static void
+Redraw3D(void)
+{
+    @send GPDContent::MSG_VIS_INVALIDATE();
+}
+
+/* Fenster oeffnen; war es schon offen, neu zeichnen */
+@method GProcessClass, MSG_GP_OPEN_3D
+{
+    if (!gBody) return;
+    if (!Analyse()) { Tell(@StrEmpty); return; }
+    @call GP3DDialog::MSG_GEN_INTERACTION_INITIATE();
+    Redraw3D();
+}
+
+@method GProcessClass, MSG_GP_3D_REDRAW { Redraw3D(); }
+
+/* Knoepfe "links" und "rechts": 10 Grad weiter, hoechstens 60 Grad */
+@method GProcessClass, MSG_GP_3D_LEFT  { if (ang3 > -60) ang3 -= 10; Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_RIGHT { if (ang3 < 60) ang3 += 10; Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_TILT  { tilt3 = selection; Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_OPTS  { furn3 = (selectedBooleans != 0); Redraw3D(); }
+
+/***********************************************************************
+ *              MSG_GP_3D_INSERT
+ ***********************************************************************
+ * ZWECK:       Bild in die Mitte des sichtbaren Ausschnitts setzen, damit
+ *              es mitgedruckt werden kann.
+ * VORGEHEN:    Das Bild wird als GString in die Dokumentdatei gezeichnet,
+ *              viermal so fein wie das Blatt, und einem GString-Objekt
+ *              der GrObj-Bibliothek uebergeben. Es laesst sich wie jede
+ *              Grafik verschieben und in der Groesse aendern.
+ ***********************************************************************/
+@method GProcessClass, MSG_GP_3D_INSERT
+{
+    VMFileHandle  file;
+    VMBlockHandle vb;
+    GStateHandle  gs;
+    GrObjInitializeData gi;
+    FPt   c;
+    optr  obj;
+
+    if (!gBody) return;
+    if (!Analyse()) { Tell(@StrEmpty); return; }
+    file = (VMFileHandle) MemGetInfo(OptrToHandle(gBody), MGIT_OWNER_OR_VM_FILE_HANDLE);
+    gs = GrCreateGString(file, GST_VMEM, &vb);
+    GrApplyScale(gs, 0x4000, 0x4000);           /* 1/4 */
+    Draw3D(gs, PIC_W * 4, PIC_H * 4);
+    GrEndGString(gs);
+    GrDestroyGString(gs, 0, GSKT_LEAVE_DATA);
+
+    VisibleCenter(&c);
+    UndoBegin(@UndoDrei);
+    MakeBegin();
+    Deselect();
+    obj = @call gBody::MSG_GB_INSTANTIATE_GROBJ((ClassStruct *) &GStringClass);
+    memset(&gi, 0, sizeof(gi));
+    gi.GOID_position.PDF_x.DWF_int = (sword) IntegerOf(c.x) - PIC_W / 2;
+    gi.GOID_position.PDF_y.DWF_int = (sword) IntegerOf(c.y) - PIC_H / 2;
+    WW(gi.GOID_width) = MakeWWFixed(PIC_W);
+    WW(gi.GOID_height) = MakeWWFixed(PIC_H);
+    @call obj::MSG_GO_INITIALIZE(&gi);
+    @call obj::MSG_GSO_SET_GSTRING(0, vb);      /* 0: schon in dieser Datei */
+    /* Flaeche nicht durchsichtig, sonst fuellt der GString nichts */
+    SetStyle(obj, C_WHT, C_BLK, HAIRLINE, LE_BUTTCAP, 0, 0);
+    @call obj::MSG_GO_NOTIFY_GROBJ_VALID();
+    @call gBody::MSG_GB_ADD_GROBJ_THEN_DRAW(obj, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+    MakeEnd();
+    UndoEnd();
+    SetTool(T_NONE);                            /* gleich verschieben koennen */
+    @call obj::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+}
+
+#pragma code_seg()
