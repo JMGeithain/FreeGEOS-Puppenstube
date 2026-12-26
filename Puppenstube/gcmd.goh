@@ -22,6 +22,15 @@ ShowSymbol(void)
  *              Katalog "Moebel und mehr"
  ***********************************************************************/
 
+/* Lesehilfe: Hier laufen alle Befehle aus Menue, Leiste und Dialogen
+ * zusammen (Prozess-Thread). Die Oberflaeche in gplan.goh (Menue und Leiste)
+ * schickt nur Nachrichten MSG_GP_...; jede Methode unten ist die
+ * Antwort auf eine davon. Der augenblickliche Stand (Werkzeug, Arten,
+ * Masse, Vorgaben) steht in den Variablen der Hauptdatei, nicht in
+ * den Objekten der Oberflaeche - darum muss der Prozess beide Seiten
+ * gleichstellen, wenn sich etwas aendert (MSG_GP_SYNC_UI).
+ * Fast jede Methode prueft zuerst gBody: Ohne offenes Blatt gibt es
+ * nichts zu tun, auch wenn ein Knopf noch bedienbar war. */
 /* Stueck waehlen: uebliche Groesse uebernehmen, Werkzeug einschalten */
 static void
 SelectSymbol(word id, Boolean tool)
@@ -95,6 +104,13 @@ SelectSymbol(word id, Boolean tool)
  ***********************************************************************/
 
 /* Werkzeug gewaehlt; nochmal geklickt = nichts gewaehlt = ausschalten */
+/* Die folgenden Zeilen sind die Vorgaben: Brettstaerke, Tuerart und
+ * -breite, Fenstergroesse, Zimmername, Einrasten und Optionen. Sie
+ * werden nur gemerkt, weil die Auswahl schon den wirklichen Wert
+ * traegt; benutzt werden sie beim naechsten Zug in gtool.goh. Menue
+ * und Leiste schicken dieselben Nachrichten, darum gibt es nur diese
+ * eine Stelle dafuer. Die Lampe dagegen schaltet gleich ihr Werkzeug
+ * ein, weil man sie nach dem Waehlen sofort einsetzen will. */
 @method GProcessClass, MSG_GP_SET_TOOL
 {
     SetTool((numSelections == 0) ? T_NONE : selection);
@@ -194,6 +210,15 @@ LoadBody(void)
     MemUnlock(OptrToHandle(gBody));
 }
 
+/* Schritte beim Massstabwechsel: erst den alten Wert aus dem Blatt
+ * lesen (er gehoert zum Dokument und wird mitgespeichert), dann -
+ * nur wenn schon etwas gezeichnet ist - fragen, ob die Zeichnung
+ * umgerechnet werden soll. Abbrechen laesst alles beim alten und
+ * stellt die Auswahl in Menue und Leiste zurueck. Erst danach wird
+ * der neue Wert ueberall eingetragen: ins Blatt (mitgespeichert),
+ * ins Gitter und in die Oberflaeche; wo es einen Plankopf gibt,
+ * wird auch der neu gezeichnet. Die Rueckgaengig-Liste wird geleert,
+ * weil ihre alten Schritte zum neuen Massstab nicht mehr passen. */
 @method GProcessClass, MSG_GP_SET_SCALE
 {
     word old, ans;
@@ -325,6 +350,11 @@ VisibleCenter(FPt *c)
 
 /* Knopf "Brett zeichnen": schliesst an das letzte Brett an, so laesst
  * sich ein ganzer Umriss aus einer Massliste eintippen */
+/* Brett nach Mass: Richtung aus der Auswahl oder frei als Winkel,
+ * Anfang am Ende des letzten Bretts oder in der Ausschnittmitte. So
+ * laesst sich ein Haus aus einer Massliste eintippen. Das neue Ende
+ * wird fuer das naechste Brett gemerkt, das Brett entsteht in einem
+ * Rueckgaengig-Schritt. */
 @method GProcessClass, MSG_GP_WALL_APPLY
 {
     /* rechts, unten, links, oben */

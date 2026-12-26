@@ -17,6 +17,18 @@
  *  Listen sind durch | getrennt. %1 %2 %3 und ~1 ~2 ~3 sind Platzhalter
  *  fuer Zahlen, siehe PutF() in gmath.goh.
  ***********************************************************************/
+/* Alle Texte, die das Programm selbst in die Statuszeile, in Listen
+ * oder Meldungen schreibt, stehen als Daten in diesem Block - so
+ * lassen sie sich mit ResEdit uebersetzen, ohne den Code anzufassen.
+ * Listen sind durch | getrennt; die Reihenfolge der Eintraege ist
+ * die Nummer, mit der der Code sie anspricht (PutField in gcmd.goh
+ * holt den n-ten Eintrag). Wer einen Eintrag einfuegt, verschiebt
+ * alle folgenden Nummern und muss die Tabellen im Code mitziehen.
+ * Umlaute stehen als Oktalzahlen (\237 = ue), weil der Quelltext
+ * reines ASCII ist; auf dem Blatt erscheinen sie im GEOS-Zeichensatz.
+ * Zimmernamen folgen GTRoomName, die Statuszeilen-Texte den Werkzeug-
+ * nummern T_NONE bis T_LAMP; die Oeffnungsarten sind die DK_...-
+ * Nummern aus der Hauptdatei. */
 @start StringsUI, data;
 
 /* Zimmernamen; die Reihenfolge gehoert zu GTRoomName */
@@ -183,6 +195,12 @@
  * die Gruppe steht; darum ist jede ein eigener Block und am Anfang nicht
  * benutzbar. Die aufklappenden Listen zeigen immer die aktuelle Wahl. */
 
+/* Ab hier stehen die Vorlagen der Leisten-Knoepfe, eine Gruppe je
+ * Block (Wand/Brett, Raum, Flaeche, Tuer, Fenster, Moebel, Lampe,
+ * Mass, Auswertung). notDetachable heisst: Der Block wird nie als
+ * Fenster gezeigt; GEOS verdoppelt seine Objekte fuer jede Leiste,
+ * in der die Gruppe liegt. Zustand darf hier keiner stehen - der
+ * augenblickliche Stand kommt beim Verdoppeln aus den Variablen. */
 @start WallToolUI, notDetachable;
 @object GenItemGroupClass GTWallTool = {
     GI_states = @default & ~GS_USABLE;
@@ -470,6 +488,12 @@
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
     HINT_LEFT_JUSTIFY_CHILDREN;
 }
+/* Die Statuszeile ist ein einziges Textobjekt (GenGlyphClass), dessen
+ * Inhalt der Prozess laufend austauscht: Erklaerung des Werkzeugs im
+ * Ruhezustand, Masse und Hinweise waehrend eines Zugs (StatusHint und
+ * StatusPreset in gcmd.goh bzw. gtool.goh). Das Leerzeichen als
+ * Anfangstext haelt die Zeile auf ihrer Hoehe, damit das Fenster beim
+ * ersten Text nicht springt. */
 @object GenGlyphClass GPStatus = {
     GI_visMoniker = " ";
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
@@ -478,6 +502,12 @@
 /***********************************************************************
  *              Menue "Puppenstube"
  ***********************************************************************/
+/* Das eigene Menue "Puppenstube": Die Gruppen (GIV_SUB_GROUP) erzeugen
+ * die Trennstriche, jeder Knopf (GenTriggerClass) schickt seine
+ * Nachricht MSG_GP_... an den Prozess; behandelt wird sie in
+ * gcmd.goh. Hier steht also nur, was es gibt und wie es heisst -
+ * was es tut, steht dort. Der Buchstabe vor dem Namen ist der
+ * unterstrichene Hotkey und muss je Menue eindeutig sein. */
 @object GenInteractionClass GPPlanMenu = {
     GI_visMoniker = 'P', "Puppenstube";
     GI_comp = @GPToolMenu, @GPExactGroup, @GPResultGroup, @GPSettingGroup,
@@ -490,6 +520,14 @@
     GI_comp = @GPToolList2;
     GII_visibility = GIV_POPUP;
 }
+/* Die Werkzeugliste des Menues: GIGBT_EXCLUSIVE_NONE heisst, man darf
+ * die Wahl auch wieder abwaehlen - dann ist kein eigenes Werkzeug
+ * aktiv und der GeoDraw-Zeiger gilt. Entscheidend ist nicht die
+ * Reihenfolge der Eintraege, sondern ihr GII_identifier (T_... aus
+ * der Hauptdatei): Er wird als Auswahl an den Prozess geschickt
+ * (MSG_GP_SET_TOOL) und sagt gtool.goh, was die Maus als naechstes
+ * tut. Dieselben Werkzeuge stehen als Knoepfe in der Leiste; beide
+ * Listen haelt der Prozess auf demselben Stand. */
 @object GenItemGroupClass GPToolList2 = {
     GI_comp = @GPM0, @GPM1, @GPM2, @GPM3, @GPM4, @GPM5, @GPM6, @GPM7;
     GIGI_behaviorType = GIGBT_EXCLUSIVE_NONE;
@@ -612,6 +650,13 @@
 @object GenItemClass GPB5 = { GI_visMoniker = 'R', "Roter Teppich"; GII_identifier = 5; }
 
 /* wie klein das Modell auf dem Blatt ist */
+/* Einstellungen als Auswahlmenues: Der GII_identifier ist hier kein
+ * blossser Zaehler, sondern der wirkliche Wert (Massstab, Gitter- und
+ * Einrastweite in Millimetern, Vorgaben als OP_...-Bits). Darum kann
+ * gcmd.goh die Auswahl ohne Umrechnung uebernehmen, und die Leiste
+ * mit denselben Werten laesst sich einfach gleichstellen. Die
+ * GIGI_selection bzw. Vorgabe am Listenobjekt ist der Startwert,
+ * bevor ein Dokument etwas anderes vorgibt. */
 @object GenInteractionClass GPScaleMenu = {
     GI_visMoniker = 'c', "Zeichenma\247stab";
     GI_comp = @GPScaleList;
@@ -688,6 +733,14 @@
 /***********************************************************************
  *              Dialoge
  ***********************************************************************/
+/* Die Dialoge sind reine Eingabe: Sie sammeln Zahlen und Auswahl,
+ * ausgewertet wird erst beim Knopf "Uebernehmen" bzw. "Einsetzen"
+ * in gcmd.goh (Nachrichten MSG_GP_..._APPLY). Darum kann man einen
+ * Dialog abbrechen, ohne dass sich am Plan etwas aendert, und die
+ * Pruefung der Werte (zu klein, zu gross) steht an einer Stelle
+ * im Prozess statt in jedem Feld.
+ * Die Dialoge: Haus und Abmessungen, Brett nach Mass, Moebel-Katalog,
+ * Bastelheft und 3D-Ansicht. */
 @start PlanDlgUI;
 
 /* Haus nach Mass: legt alle Bretter und Zimmernamen auf einmal an */
@@ -873,6 +926,14 @@
 
 /* Katalog: Gruppe und Stueck waehlen, Groesse anpassen, dann ins Blatt
  * klicken. Das Fenster kann offen bleiben. */
+/* Das Auswahlfenster arbeitet mit einer dynamischen Liste: Sie kennt
+ * nur die Zahl der Zeilen und fragt den Prozess bei Bedarf nach dem
+ * Namen einer Zeile (MSG_GP_SYM_QUERY in gcmd.goh). So steht die
+ * Namensliste nur einmal im Programm (StrSyms in gsym.goh) statt
+ * als hundert Menuepunkte in der Oberflaeche. Die Vorschau daneben
+ * zeichnet das gewaehlte Stueck in der eingestellten Groesse.
+ * Breite und Hoehe sind hier Millimeter am Modell, nicht am Vorbild;
+ * die Umrechnung steht in gcmd.goh bzw. gtool.goh. */
 @object GenInteractionClass GPSymDialog = {
     GI_visMoniker = 'M', "M\232bel und mehr";
     GI_comp = @GPYCatBox, @GPYMain, @GPYNote;
