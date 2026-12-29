@@ -1,14 +1,14 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gtool.goh  -  Werkzeuge: Maus, Fangen, Vorschau, Einsetzen
  *
  *  Ablauf eines Zugs:
- *    Druecken   ToolStart()  Bretter einsammeln, Anfang einrasten
- *    Ziehen     ToolMove()   Ziel einrasten, Vorschau und Masse zeigen
- *    Loslassen  ToolEnd()    Objekte erzeugen
+ *    Druecken   StartToolDrag()  Bretter einsammeln, Anfang einrasten
+ *    Ziehen     MoveToolDrag()   Ziel einrasten, Vorschau und Masse zeigen
+ *    Loslassen  EndToolDrag()    Objekte erzeugen
  *
- *  Die Vorschau besteht aus einer Liste von Strichen (ghost[]), die
+ *  Die Vorschau besteht aus einer Liste von Strichen (ghostLines[]), die
  *  invertierend gezeichnet werden; nochmal zeichnen loescht sie wieder.
  *
  *  SPDX-License-Identifier: Apache-2.0
@@ -18,276 +18,314 @@
 
 #pragma code_seg("ToolCode")
 
-#define MAXGHOST    24                  /* Striche der Vorschau */
+#define GHOST_LINE_MAX    24                  /* Striche der Vorschau */
 
 /* ein Strich der Vorschau, in ganzen Punkten auf dem Blatt */
 typedef struct { sword x1, y1, x2, y2; } GhostLine;
 
-static GhostLine ghost[MAXGHOST];
-static word    nGhost = 0;              /* aufgebaute Striche */
-static Boolean ghostOn = FALSE;         /* gerade auf dem Bildschirm */
-static Boolean dragging = FALSE;        /* Maustaste ist unten */
+static GhostLine ghostLines[GHOST_LINE_MAX];
+static word    ghostLineCount = 0;              /* aufgebaute Striche */
+static Boolean ghostVisible = FALSE;         /* gerade auf dem Bildschirm */
+static Boolean mouseDragging = FALSE;        /* Maustaste ist unten */
 
-static FPt   p0, p1;                    /* Anfang und Ende des Zugs */
-static word  hitWall;                   /* Brett unter der Oeffnung */
-static WWFixedAsDWord hitPos;           /* Lage der Mitte auf diesem Brett */
-static word  hitLen;                    /* Laenge der Oeffnung in mm */
-static word  hitKind, hitCm;            /* Art DK_... und Breite in cm */
-static FPt   symPos;                    /* Moebel: Mitte auf dem Blatt */
+static FixedPoint   dragStart, dragEnd;                    /* Anfang und Ende des Zugs */
+static word  openingWallIndex;                   /* Brett unter der Oeffnung */
+static WWFixedAsDWord openingPosition;           /* Lage der Mitte auf diesem Brett */
+static word  openingLengthMm;                    /* Laenge der Oeffnung in mm */
+static word  openingKind, openingWidthCm;            /* Art DK_... und Breite in cm */
+static FixedPoint   symbolPosition;                    /* Moebel: Mitte auf dem Blatt */
 
 /* Fenster zur Auswahl: Breite und Hoehe des Vorbilds in cm; die
  * Reihenfolge gehoert zu GTWindowSize in gplan.goh */
-static const byte winCm[][2] = {
+/* Fenstermasse und die folgenden Hoehen sind Katalogwerte in cm des
+ * Vorbilds; eine Herkunft der Einzelwerte ist im Code nicht
+ * dokumentiert. */
+static const byte windowSizesCm[][2] = {
     { 60, 60 }, { 60, 80 }, { 80, 100 }, { 100, 120 }, { 120, 120 }, { 160, 120 } };
-#define DOOR_CM     205                 /* Hoehe von Tuer und Durchgang */
-#define STAIR_CM    200                 /* Laenge der Treppenoeffnung */
+#define DOOR_HEIGHT_CM     205                 /* Hoehe von Tuer und Durchgang */
+#define STAIR_LENGTH_CM    200                 /* Laenge der Treppenoeffnung */
 
 /* Stueck, das das gewaehlte Werkzeug einsetzt, und seine Groesse */
-static word  putId, putW, putH;
+static word  placedSymbolId, placedWidthMm, placedHeightMm;
 
 /***********************************************************************
  *              Statuszeile
  ***********************************************************************/
-/* Text in die Statuszeile unter dem Blatt schreiben */
+/* Text in die Statuszeile unter dem Blatt schreiben. textStart ist
+ * ein nullterminierter Text; VUM_NOW zeigt ihn sofort an. */
 static void
-Status(char *s)
+SetStatusText(char *textStart)
 {
-    @call GPStatus::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(s, VUM_NOW);
+    @call GPStatus::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(textStart, VUM_NOW);
 }
 
-/* Erklaerung zum gewaehlten Werkzeug */
+/* Erklaerung zum gewaehlten Werkzeug in die Statuszeile schreiben:
+ * Feld currentTool aus StrHints. Der Puffer von 160 Byte muss fuer
+ * den laengsten Hinweis reichen; geprueft wird das hier nicht. */
 static void
-StatusHint(void)
+ShowToolHint(void)
 {
-    char buf[160];
+    char textBuffer[160];
 
-    PutField(buf, @StrHints, curTool);
-    Status(buf);
+    AppendListField(textBuffer, @StrHints, currentTool);
+    SetStatusText(textBuffer);
 }
 
-/* Meldung mit OK-Knopf; text ist ein Textbaustein aus StringsUI */
+/* Meldung mit OK-Knopf zeigen; textObject ist ein Textbaustein aus
+ * StringsUI. Der Text wird nur fuer den Dialog gesperrt und danach
+ * wieder freigegeben; CDT_NOTIFICATION mit GIT_NOTIFICATION ist
+ * der einfache Hinweisdialog mit einem Knopf. */
 static void
-Tell(optr text)
+ShowMessage(optr textObject)
 {
-    MemLock(OptrToHandle(text));
-    UserStandardDialog(0, 0, 0, 0, LMemDeref(text),
+    MemLock(OptrToHandle(textObject));
+    UserStandardDialog(0, 0, 0, 0, LMemDeref(textObject),
                        (CDT_NOTIFICATION << CDBF_DIALOG_TYPE_OFFSET) |
                        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
-    MemUnlock(OptrToHandle(text));
+    MemUnlock(OptrToHandle(textObject));
 }
 
 /***********************************************************************
  *              Vorschau
  ***********************************************************************
  * Beim Ziehen ist noch kein Zeichenobjekt da, nur ein Umriss aus
- * hoechstens MAXGHOST Strichen. Er wird mit MM_INVERT gezeichnet, d.h.
+ * hoechstens GHOST_LINE_MAX Strichen. Er wird mit MM_INVERT gezeichnet, d.h.
  * die Bildpunkte werden umgekehrt. Dieselben Striche ein zweites Mal
  * gezeichnet stellen das Bild wieder her - so braucht nichts neu
  * aufgebaut zu werden.
  *
  * Ablauf bei jeder Mausbewegung:
- *    GhostHide()            alten Umriss wegnehmen, Liste leeren
- *    GhostAdd / GhostBox    neue Striche sammeln (in ShowMove)
- *    GhostShow()            neuen Umriss zeigen
+ *    HideGhostLines()            alten Umriss wegnehmen, Liste leeren
+ *    AddGhostLine / AddGhostBox    neue Striche sammeln (in ShowDragPreview)
+ *    ShowGhostLines()            neuen Umriss zeigen
  ***********************************************************************/
 
-/* Striche auf dem Bildschirm umkehren (zeichnen oder loeschen) */
+/* Striche auf dem Bildschirm umkehren (zeichnen oder loeschen).
+ * MM_INVERT macht aus zweimal Zeichnen ein Loeschen; darum ist diese
+ * eine Funktion fuer Zeigen und Verstecken zustaendig und der
+ * Aufrufer merkt sich in ghostVisible, welcher Fall gerade gilt. */
 static void _near
-GhostFlip(void)
+FlipGhostLines(void)
 {
-    GStateHandle gs;
+    GStateHandle gState;
     word i;
 
-    if (!nGhost) return;
-    gs = @call gBody::MSG_GB_CREATE_GSTATE();
-    if (!gs) return;
-    GrSetMixMode(gs, MM_INVERT);
-    GrSetLineWidth(gs, 0);                      /* 0 = duennste Linie */
-    for (i = 0; i < nGhost; i++)
-        GrDrawLine(gs, ghost[i].x1, ghost[i].y1, ghost[i].x2, ghost[i].y2);
-    GrDestroyState(gs);
+    if (!ghostLineCount) return;
+    gState = @call activeBody::MSG_GB_CREATE_GSTATE();
+    if (!gState) return;
+    GrSetMixMode(gState, MM_INVERT);
+    GrSetLineWidth(gState, 0);                      /* 0 = duennste Linie */
+    for (i = 0; i < ghostLineCount; i++)
+        GrDrawLine(gState, ghostLines[i].x1, ghostLines[i].y1, ghostLines[i].x2, ghostLines[i].y2);
+    GrDestroyState(gState);
 }
 
-/* Vorschau vom Bildschirm nehmen und die Strichliste leeren */
+/* Vorschau vom Bildschirm nehmen und die Strichliste leeren. Nur
+ * wenn sie sichtbar war, wird invertiert; danach ist die Liste leer
+ * und kann neu aufgebaut werden. */
 static void _near
-GhostHide(void)
+HideGhostLines(void)
 {
-    if (ghostOn) GhostFlip();
-    ghostOn = FALSE;
-    nGhost = 0;
+    if (ghostVisible) FlipGhostLines();
+    ghostVisible = FALSE;
+    ghostLineCount = 0;
 }
 
-/* die gesammelten Striche zeigen */
+/* Die gesammelten Striche zeigen und ghostVisible setzen. Vorher
+ * muss die alte Vorschau mit HideGhostLines weggenommen sein, sonst
+ * wuerde das Invertieren sie wieder sichtbar machen. */
 static void _near
-GhostShow(void)
+ShowGhostLines(void)
 {
-    GhostFlip();
-    ghostOn = TRUE;
+    FlipGhostLines();
+    ghostVisible = TRUE;
 }
 
-/* 16.16 auf ganze Punkte runden */
-#define RND(v)  ((sword) IntegerOf((v) + 0x8000))
+/* 16.16 auf ganze Punkte runden: 0x8000 ist ein halber Punkt, der
+ * Zuschlag vor dem Abschneiden rundet auf den naechsten Punkt. */
+#define RoundToPoint(fixedValue)  ((sword) IntegerOf((fixedValue) + 0x8000))
 
-/* einen Strich von a nach b vormerken */
+/* Einen Strich von startPoint nach endPoint vormerken, in ganzen
+ * Punkten gerundet. Ist die Liste voll (GHOST_LINE_MAX), wird der
+ * Strich still weggelassen; die Vorschau ist dann unvollstaendig,
+ * das eingesetzte Objekt aber nicht. */
 static void _near
-GhostAdd(FPt *a, FPt *b)
+AddGhostLine(FixedPoint *startPoint, FixedPoint *endPoint)
 {
-    GhostLine *g;
+    GhostLine *ghostLine;
 
-    if (nGhost >= MAXGHOST) return;
-    g = &ghost[nGhost++];
-    g->x1 = RND(a->x); g->y1 = RND(a->y);
-    g->x2 = RND(b->x); g->y2 = RND(b->y);
+    if (ghostLineCount >= GHOST_LINE_MAX) return;
+    ghostLine = &ghostLines[ghostLineCount++];
+    ghostLine->x1 = RoundToPoint(startPoint->x); ghostLine->y1 = RoundToPoint(startPoint->y);
+    ghostLine->x2 = RoundToPoint(endPoint->x); ghostLine->y2 = RoundToPoint(endPoint->y);
 }
 
-/* Umriss eines gedrehten Rechtecks: Mitte c, x-Achse u, Groesse w x h */
+/* Umriss eines gedrehten Rechtecks vormerken: Mitte center, x-Achse
+ * direction (Laenge 1), Groesse widthFixed mal heightFixed (16.16).
+ * Die vier Ecken entstehen von der Mitte der oberen Kante aus; der
+ * letzte Strich fuehrt zur ersten Ecke zurueck. */
 static void _near
-GhostBox(FPt *c, FPt *u, WWFixedAsDWord w, WWFixedAsDWord h)
+AddGhostBox(FixedPoint *center, FixedPoint *direction, WWFixedAsDWord widthFixed, WWFixedAsDWord heightFixed)
 {
-    FPt v, m, q[4];
+    FixedPoint perpendicular, middlePoint, cornerPoint[4];
     word i;
 
-    v.x = -(sdword) u->y;                       /* v = u um 90 Grad gedreht */
-    v.y = u->x;
-    Along(&m, c, &v, -(sdword) h / 2);          /* Mitte der oberen Kante */
-    Along(&q[0], &m, u, -(sdword) w / 2);
-    Along(&q[1], &m, u, (sdword) w / 2);
-    Along(&q[2], &q[1], &v, h);
-    Along(&q[3], &q[0], &v, h);
+    perpendicular.x = -(sdword) direction->y;                       /* Senkrechte: direction um 90 Grad gedreht */
+    perpendicular.y = direction->x;
+    PointAlong(&middlePoint, center, &perpendicular, -(sdword) heightFixed / 2);          /* Mitte der oberen Kante */
+    PointAlong(&cornerPoint[0], &middlePoint, direction, -(sdword) widthFixed / 2);
+    PointAlong(&cornerPoint[1], &middlePoint, direction, (sdword) widthFixed / 2);
+    PointAlong(&cornerPoint[2], &cornerPoint[1], &perpendicular, heightFixed);
+    PointAlong(&cornerPoint[3], &cornerPoint[0], &perpendicular, heightFixed);
     /* Ecken reihum verbinden; & 3 fuehrt nach der letzten zur ersten */
-    for (i = 0; i < 4; i++) GhostAdd(&q[i], &q[(i + 1) & 3]);
+    for (i = 0; i < 4; i++) AddGhostLine(&cornerPoint[i], &cornerPoint[(i + 1) & 3]);
 }
 
 /***********************************************************************
- *              NearestWall
+ *              FindNearestWall
  ***********************************************************************
  * ZWECK:       Wand suchen, deren Mittellinie dem Punkt am naechsten ist.
- * PARAMETER:   p     Punkt
- *              max   groesster Abstand von der Wandflaeche
- *              pos   bekommt die Lage des Fusspunkts auf der Wand
- *              dist  bekommt den Abstand von der Mittellinie mit
- *                    Vorzeichen (Seite der Wand)
- * RUECKGABE:   Nummer in walls[] oder MAXWALL, wenn keine nah genug ist
- * VORGEHEN:    r = Vektor vom Wandanfang zum Punkt. Das Skalarprodukt
- *              mit der Wandrichtung u gibt die Lage laengs der Wand, das
- *              mit der Senkrechten n den Abstand quer dazu.
+ * PARAMETER:   point        Punkt auf dem Blatt (16.16)
+ *              maxDistance  groesster Abstand von der Wandflaeche
+ *              positionAlong  bekommt die Lage des Fusspunkts
+ *              signedDistance bekommt den Abstand von der Mittellinie
+ *                    mit Vorzeichen (Seite der Wand)
+ * RUECKGABE:   Nummer in walls[] oder WALL_MAX, wenn keine nah genug ist
+ * VORGEHEN:    pointVector ist der Vektor vom Wandanfang zum Punkt.
+ *              Das Skalarprodukt mit der Wandrichtung gibt die Lage
+ *              laengs der Wand, das mit der Senkrechten den Abstand
+ *              quer dazu. Gewonnen hat die Wand mit dem kleinsten
+ *              Betragsabstand; bestDistance startet bei 0x7fffffff,
+ *              also weiter weg als jede echte Wand.
  ***********************************************************************/
 static word
-NearestWall(FPt *p, WWFixedAsDWord max, WWFixedAsDWord *pos, WWFixedAsDWord *dist)
+FindNearestWall(FixedPoint *point, WWFixedAsDWord maxDistance, WWFixedAsDWord *positionAlong, WWFixedAsDWord *signedDistance)
 {
-    word i, best = MAXWALL;
-    WWFixedAsDWord t, d, bd = 0x7fffffff, a;
-    FPt  r, n;
-    Wall *w;
+    word i, bestIndex = WALL_MAX;
+    WWFixedAsDWord positionAlongWall, distanceAcross, bestDistance = 0x7fffffff, absoluteDistance;
+    FixedPoint  pointVector, normalPoint;
+    Wall *wall;
 
-    for (i = 0; i < nWalls; i++) {
-        w = &walls[i];
-        r.x = p->x - w->a.x;
-        r.y = p->y - w->a.y;
-        t = Dot(&r, &w->u);
+    for (i = 0; i < wallCount; i++) {
+        wall = &walls[i];
+        pointVector.x = point->x - wall->start.x;
+        pointVector.y = point->y - wall->start.y;
+        positionAlongWall = DotProduct(&pointVector, &wall->direction);
         /* der Fusspunkt muss auf der Wand liegen, nicht daneben */
-        if ((sdword) t < 0 || (sdword) t > (sdword) w->len) continue;
-        n.x = -(sdword) w->u.y;
-        n.y = w->u.x;
-        d = Dot(&r, &n);
-        a = AbsW(d);
-        if (a > max + w->th / 2 || a >= bd) continue;
-        bd = a;
-        best = i;
-        *pos = t;
-        *dist = d;
+        if ((sdword) positionAlongWall < 0 || (sdword) positionAlongWall > (sdword) wall->length) continue;
+        normalPoint.x = -(sdword) wall->direction.y;
+        normalPoint.y = wall->direction.x;
+        distanceAcross = DotProduct(&pointVector, &normalPoint);
+        absoluteDistance = AbsoluteFixed(distanceAcross);
+        if (absoluteDistance > maxDistance + wall->thickness / 2 || absoluteDistance >= bestDistance) continue;
+        bestDistance = absoluteDistance;
+        bestIndex = i;
+        *positionAlong = positionAlongWall;
+        *signedDistance = distanceAcross;
     }
-    return best;
+    return bestIndex;
 }
 
 /***********************************************************************
- *              SnapPoint
+ *              SnapMousePoint
  ***********************************************************************
  * ZWECK:       Mauspunkt einrasten.
- * PARAMETER:   p     Mauspunkt, wird geaendert
- *              from  Anfang des Zugs oder NULL beim ersten Punkt
- *              ortho TRUE: nur waagrecht oder senkrecht von from aus
+ * PARAMETER:   point          Mauspunkt, wird geaendert
+ *              fromPoint      Anfang des Zugs oder NULL beim ersten
+ *                             Punkt
+ *              orthogonalOnly TRUE: nur waagrecht oder senkrecht von
+ *                             fromPoint aus
  * VORGEHEN:    Reihenfolge: Wandende - Wandmitte - Fangraster. Beim
  *              rechtwinkligen Ziehen wird erst die Richtung gewaehlt und
  *              dann nur noch die Laenge eingerastet; eine vorhandene
  *              Ecke auf gleicher Hoehe gibt dabei die Laenge vor.
  ***********************************************************************/
 static void
-SnapPoint(FPt *p, FPt *from, Boolean ortho)
+SnapMousePoint(FixedPoint *point, FixedPoint *fromPoint, Boolean orthogonalOnly)
 {
-    WWFixedAsDWord tol = MakeWWFixed(SNAP_PT), dx, dy, pos, dist, len;
+    WWFixedAsDWord tolerance = MakeWWFixed(SNAP_POINTS), deltaX, deltaY, positionAlongWall, signedDistance, dragLength;
     word i;
-    Wall *w;
-    FPt  *e, u;
-    Boolean horiz = FALSE, k;
+    Wall *wall;
+    FixedPoint  *endPoint, dragDirection;
+    Boolean isHorizontal = FALSE, endIndex;
 
     /* 1. rechtwinklig: auf die Achse des laengeren Wegs legen */
-    if (ortho) {
-        dx = AbsW(p->x - from->x);
-        dy = AbsW(p->y - from->y);
-        horiz = dx >= dy;
-        if (horiz) p->y = from->y; else p->x = from->x;
+    if (orthogonalOnly) {
+        deltaX = AbsoluteFixed(point->x - fromPoint->x);
+        deltaY = AbsoluteFixed(point->y - fromPoint->y);
+        isHorizontal = deltaX >= deltaY;
+        if (isHorizontal) point->y = fromPoint->y; else point->x = fromPoint->x;
     }
     /* 2. an vorhandenen Waenden fangen */
-    if (opts & OP_SNAP) {
+    if (planOptions & OPTION_SNAP) {
         /* zuerst die Wandenden: beide Enden jeder Wand pruefen */
-        for (i = 0; i < nWalls; i++) {
-            w = &walls[i];
-            for (k = 0; k < 2; k++) {
-                e = k ? &w->b : &w->a;
-                dx = AbsW(e->x - p->x);
-                dy = AbsW(e->y - p->y);
-                if (ortho) {
-                    if (horiz && dx <= tol) { p->x = e->x; return; }
-                    if (!horiz && dy <= tol) { p->y = e->y; return; }
-                } else if (dx <= tol && dy <= tol) {
-                    *p = *e;
+        for (i = 0; i < wallCount; i++) {
+            wall = &walls[i];
+            for (endIndex = 0; endIndex < 2; endIndex++) {
+                endPoint = endIndex ? &wall->end : &wall->start;
+                deltaX = AbsoluteFixed(endPoint->x - point->x);
+                deltaY = AbsoluteFixed(endPoint->y - point->y);
+                /* endIndex 0 ist der Anfang, 1 das Ende der Wand.
+                 * Rechtwinklig zaehlt nur die Koordinate in
+                 * Zugrichtung, frei muessen beide Koordinaten nahe
+                 * genug sein (tolerance ist SNAP_POINTS in Punkten). */
+                if (orthogonalOnly) {
+                    if (isHorizontal && deltaX <= tolerance) { point->x = endPoint->x; return; }
+                    if (!isHorizontal && deltaY <= tolerance) { point->y = endPoint->y; return; }
+                } else if (deltaX <= tolerance && deltaY <= tolerance) {
+                    *point = *endPoint;
                     return;
                 }
             }
         }
         /* dann die Wandflaeche: auf die Mittellinie ziehen */
-        i = NearestWall(p, tol / 2, &pos, &dist);
-        if (i != MAXWALL) {
-            w = &walls[i];
-            if (ortho) {
+        i = FindNearestWall(point, tolerance / 2, &positionAlongWall, &signedDistance);
+        if (i != WALL_MAX) {
+            wall = &walls[i];
+            if (orthogonalOnly) {
                 /* nur Waende quer zur Zugrichtung halten die Laenge fest */
-                if (horiz && AbsW(w->u.x) < 0x400) { p->x = w->a.x; return; }
-                if (!horiz && AbsW(w->u.y) < 0x400) { p->y = w->a.y; return; }
+                /* 0x400 ist 1/64 als Richtungskomponente: So gilt
+                 * eine Wand als quer zur Zugrichtung. Die Herkunft
+                 * dieser Toleranz ist im Code nicht dokumentiert. */
+                if (isHorizontal && AbsoluteFixed(wall->direction.x) < 0x400) { point->x = wall->start.x; return; }
+                if (!isHorizontal && AbsoluteFixed(wall->direction.y) < 0x400) { point->y = wall->start.y; return; }
             } else {
-                Along(p, &w->a, &w->u, PtFromMm(SnapMm(MmFromPt(pos))));
+                PointAlong(point, &wall->start, &wall->direction, PointsFromMm(SnapToGridMm(MmFromPoints(positionAlongWall))));
                 return;
             }
         }
     }
     /* 3. kein Fang: auf das Fangraster runden (Umweg ueber Millimeter,
      *    denn das Raster ist in wirklichen Massen gemeint) */
-    if (!from) {
-        p->x = PtFromMm(SnapMm(MmFromPt(p->x)));
-        p->y = PtFromMm(SnapMm(MmFromPt(p->y)));
-    } else if (ortho) {
-        p->x = from->x + PtFromMm(SnapMm(MmFromPt(p->x - from->x)));
-        p->y = from->y + PtFromMm(SnapMm(MmFromPt(p->y - from->y)));
+    if (!fromPoint) {
+        point->x = PointsFromMm(SnapToGridMm(MmFromPoints(point->x)));
+        point->y = PointsFromMm(SnapToGridMm(MmFromPoints(point->y)));
+    } else if (orthogonalOnly) {
+        point->x = fromPoint->x + PointsFromMm(SnapToGridMm(MmFromPoints(point->x - fromPoint->x)));
+        point->y = fromPoint->y + PointsFromMm(SnapToGridMm(MmFromPoints(point->y - fromPoint->y)));
     } else {
         /* frei: Richtung bleibt, Laenge rastet ein */
-        dx = p->x - from->x;
-        dy = p->y - from->y;
-        len = Hypot(dx, dy);
-        if (len < 0x8000) return;
-        u.x = GrSDivWWFixed(dx, len);
-        u.y = GrSDivWWFixed(dy, len);
-        Along(p, from, &u, PtFromMm(SnapMm(MmFromPt(len))));
+        deltaX = point->x - fromPoint->x;
+        deltaY = point->y - fromPoint->y;
+        dragLength = VectorLength(deltaX, deltaY);
+        if (dragLength < 0x8000) return;
+        dragDirection.x = GrSDivWWFixed(deltaX, dragLength);
+        dragDirection.y = GrSDivWWFixed(deltaY, dragLength);
+        PointAlong(point, fromPoint, &dragDirection, PointsFromMm(SnapToGridMm(MmFromPoints(dragLength))));
     }
 }
 
-/* Richtung und Laenge von a nach b; FALSE, wenn zu kurz */
+/* Richtung und Laenge von startPoint nach endPoint bestimmen.
+ * direction bekommt die Einheitsrichtung, length die Laenge (16.16).
+ * RUECKGABE: FALSE, wenn die Strecke kuerzer als 1 Punkt ist; dann
+ * ist die Richtung nicht verlaesslich und bleibt ungesetzt. */
 static Boolean
-Direction(FPt *a, FPt *b, FPt *u, WWFixedAsDWord *len)
+DirectionAndLength(FixedPoint *startPoint, FixedPoint *endPoint, FixedPoint *direction, WWFixedAsDWord *length)
 {
-    *len = Hypot(b->x - a->x, b->y - a->y);
-    if (*len < 0x10000) return FALSE;           /* kuerzer als 1 Punkt */
-    u->x = GrSDivWWFixed(b->x - a->x, *len);
-    u->y = GrSDivWWFixed(b->y - a->y, *len);
+    *length = VectorLength(endPoint->x - startPoint->x, endPoint->y - startPoint->y);
+    if (*length < 0x10000) return FALSE;           /* kuerzer als 1 Punkt */
+    direction->x = GrSDivWWFixed(endPoint->x - startPoint->x, *length);
+    direction->y = GrSDivWWFixed(endPoint->y - startPoint->y, *length);
     return TRUE;
 }
 
@@ -301,61 +339,74 @@ Direction(FPt *a, FPt *b, FPt *u, WWFixedAsDWord *len)
  * ZWECK:       Linie mit schraegen Strichen an den Enden und der Laenge
  *              in Zentimetern darueber. Der Text ist immer von unten oder
  *              von rechts lesbar.
- * PARAMETER:   a, b   Anfang und Ende auf dem Blatt
- *              size   Schriftgroesse
- *              mark   Marke der ersten Form
- * VORGEHEN:    u zeigt in Leserichtung des Textes, v senkrecht dazu nach
- *              unten. Linie, zwei Schraegstriche und Text werden erzeugt,
- *              bleiben markiert; der Aufrufer gruppiert sie.
+ * PARAMETER:   startPoint, endPoint  Anfang und Ende auf dem Blatt
+ *              fontSizePoints  Schriftgroesse in Punkten
+ *              objectMark      Marke der ersten Form
+ * VORGEHEN:    direction zeigt in Leserichtung des Textes,
+ *              perpendicular senkrecht dazu nach unten. Linie, zwei
+ *              Schraegstriche und Text werden erzeugt, bleiben
+ *              markiert; der Aufrufer gruppiert sie.
  ***********************************************************************/
 static void
-DimParts(FPt *a, FPt *b, word size, word mark)
+AddDimensionParts(FixedPoint *startPoint, FixedPoint *endPoint, word fontSizePoints, word objectMark)
 {
-    static const FPt ux = { 0x10000, 0 };
-    char  buf[20];
-    FPt   u, v, c, m, d;
-    WWFixedAsDWord len, ang;
-    optr  o;
+    static const FixedPoint unitDirection = { 0x10000, 0 };
+    char  textBuffer[20];
+    FixedPoint   direction, perpendicular, center, middlePoint, tickVector;
+    WWFixedAsDWord length, angle;
+    optr  object;
     word  i;
 
-    if (!Direction(a, b, &u, &len)) return;
-    if ((sdword) u.x < -0x200 || (AbsW(u.x) <= 0x200 && (sdword) u.y > 0)) {
-        u.x = -(sdword) u.x;                    /* Leserichtung herstellen */
-        u.y = -(sdword) u.y;
+    if (!DirectionAndLength(startPoint, endPoint, &direction, &length)) return;
+    /* Leserichtung: Zeigt die Linie nach links oder fast senkrecht
+     * nach unten, wird sie umgedreht, damit der Text von unten oder
+     * von rechts lesbar ist. 0x200 ist 1/128 als Richtungs-
+     * komponente, also fast genau senkrecht. */
+    if ((sdword) direction.x < -0x200 || (AbsoluteFixed(direction.x) <= 0x200 && (sdword) direction.y > 0)) {
+        direction.x = -(sdword) direction.x;                    /* Leserichtung herstellen */
+        direction.y = -(sdword) direction.y;
     }
-    v.x = -(sdword) u.y;                        /* senkrecht zur Masslinie */
-    v.y = u.x;
-    c.x = a->x + (sdword) (b->x - a->x) / 2;
-    c.y = a->y + (sdword) (b->y - a->y) / 2;
-    o = NewShape((ClassStruct *) &LineClass, &c, b->x - a->x, b->y - a->y, (FPt *) &ux);
-    SetStyle(o, C_NONE, C_BLK, HAIRLINE, LE_BUTTCAP, mark, 1);
-    AddShape(o);
+    perpendicular.x = -(sdword) direction.y;                        /* senkrecht zur Masslinie */
+    perpendicular.y = direction.x;
+    center.x = startPoint->x + (sdword) (endPoint->x - startPoint->x) / 2;
+    center.y = startPoint->y + (sdword) (endPoint->y - startPoint->y) / 2;
+    object = CreateShape((ClassStruct *) &LineClass, &center, endPoint->x - startPoint->x, endPoint->y - startPoint->y, (FixedPoint *) &unitDirection);
+    ApplyLineStyle(object, COLOR_NONE, COLOR_BLACK, HAIRLINE, LE_BUTTCAP, objectMark, 1);
+    AddShapeToBody(object);
     for (i = 0; i < 2; i++) {
+        /* tickVector ist direction minus perpendicular, je mal 2;
+         * als Breite und Hoehe der Linie mal 2 ergibt das einen
+         * Strich von knapp 6 Punkten quer zur Masslinie. 0xc000 ist
+         * eine Linienstaerke von 3/4 Punkt. Rahmenbreite 44 und
+         * fontSizePoints + 2 sind Layoutwerte ohne dokumentierte
+         * Herkunft. */
         /* Schraegstrich, 6 Punkt lang */
-        d.x = u.x * 2 - v.x * 2;
-        d.y = u.y * 2 - v.y * 2;
-        o = NewShape((ClassStruct *) &LineClass, i ? b : a, d.x * 2, d.y * 2, (FPt *) &ux);
-        SetStyle(o, C_NONE, C_BLK, 0xc000, LE_BUTTCAP, 0, 0);
-        AddShape(o);
+        tickVector.x = direction.x * 2 - perpendicular.x * 2;
+        tickVector.y = direction.y * 2 - perpendicular.y * 2;
+        object = CreateShape((ClassStruct *) &LineClass, i ? endPoint : startPoint, tickVector.x * 2, tickVector.y * 2, (FixedPoint *) &unitDirection);
+        ApplyLineStyle(object, COLOR_NONE, COLOR_BLACK, 0xc000, LE_BUTTCAP, 0, 0);
+        AddShapeToBody(object);
     }
     /* Laenge als Text, 6 Punkt ueber der Linie und mit ihr gedreht */
-    PutCm(buf, MmFromPt(len));
-    Along(&m, &c, &v, -MakeWWFixed(6));
-    ang = 0;
-    if (AbsW(u.y) > 0x200) {
-        ang = GrQuickArcSine(AbsW(u.y), 1);
-        if ((sdword) u.y > 0) ang = MakeWWFixed(360) - ang;
+    AppendCentimeters(textBuffer, MmFromPoints(length));
+    PointAlong(&middlePoint, &center, &perpendicular, -MakeWWFixed(6));
+    angle = 0;
+    if (AbsoluteFixed(direction.y) > 0x200) {
+        angle = GrQuickArcSine(AbsoluteFixed(direction.y), 1);
+        if ((sdword) direction.y > 0) angle = MakeWWFixed(360) - angle;
     }
-    AddText(&m, 44, size + 2, buf, size, FALSE, ang, 0);
+    AddTextShape(&middlePoint, 44, fontSizePoints + 2, textBuffer, fontSizePoints, FALSE, angle, 0);
 }
 
-/* Werkzeug Mass: eine Masslinie als Gruppe */
+/* Werkzeug Mass: eine Masslinie als Gruppe. Alte Markierung erst
+ * aufheben, Teile mit Schriftgroesse 9 und Marke MARK_DIM erzeugen
+ * und die markierten Teile gruppieren. */
 static void
-AddDimension(FPt *a, FPt *b)
+AddDimensionShape(FixedPoint *startPoint, FixedPoint *endPoint)
 {
-    Deselect();
-    DimParts(a, b, 9, MARK_DIM);
-    GroupSelected();
+    DeselectAllShapes();
+    AddDimensionParts(startPoint, endPoint, 9, MARK_DIM);
+    GroupSelectedShapes();
 }
 
 /***********************************************************************
@@ -363,12 +414,12 @@ AddDimension(FPt *a, FPt *b)
  ***********************************************************************/
 
 /***********************************************************************
- *              FindOpening
+ *              FindOpeningAtPoint
  ***********************************************************************
  * ZWECK:       Brett unter der Maus suchen und die Oeffnung einpassen.
- *              Setzt hitWall, hitPos, hitLen, hitKind und hitCm.
- * PARAMETER:   p     Mauspunkt
- *              tool  T_DOOR oder T_WINDOW
+ *              Setzt openingWallIndex, openingPosition, openingLengthMm, openingKind und openingWidthCm.
+ * PARAMETER:   point     Mauspunkt auf dem Blatt (16.16)
+ *              toolIndex TOOL_DOOR oder TOOL_WINDOW
  * RUECKGABE:   FALSE, wenn dort kein passendes Brett oder kein Platz ist
  * VORGEHEN:    Durchgaenge und Tueren stehen in senkrechten Brettern und
  *              reichen bis auf den Boden darunter. In einem waagrechten
@@ -376,434 +427,474 @@ AddDimension(FPt *a, FPt *b)
  *              Waende und Dachschraegen und sitzen, wo man klickt.
  ***********************************************************************/
 static Boolean
-FindOpening(FPt *p, word tool)
+FindOpeningAtPoint(FixedPoint *point, word toolIndex)
 {
-    WWFixedAsDWord pos, dist, half, y, low;
-    Wall *w, *q;
+    WWFixedAsDWord positionAlong, signedDistance, half, y, low;
+    Wall *wall, *otherWall;
     word i;
     Boolean horiz, vert;
 
-    hitWall = NearestWall(p, MakeWWFixed(SNAP_PT + 3), &pos, &dist);
-    if (hitWall == MAXWALL) return FALSE;
-    w = &walls[hitWall];
-    horiz = AbsW(w->u.y) < 0x400;
-    vert = AbsW(w->u.x) < 0x400;
-    if (tool == T_WINDOW) {
-        hitKind = DK_WINDOW;
-        hitCm = winCm[winSize][0];
-        hitLen = DollMm(winCm[winSize][1]);
+    /* Fangweite ist SNAP_POINTS plus 3 Punkte, damit Oeffnungen
+     * auch knapp neben dem Brett noch greifen. horiz und vert
+     * erkennen fast waagrechte beziehungsweise senkrechte Bretter
+     * an der Richtungskomponente unter 0x400 (1/64). */
+    openingWallIndex = FindNearestWall(point, MakeWWFixed(SNAP_POINTS + 3), &positionAlong, &signedDistance);
+    if (openingWallIndex == WALL_MAX) return FALSE;
+    wall = &walls[openingWallIndex];
+    horiz = AbsoluteFixed(wall->direction.y) < 0x400;
+    vert = AbsoluteFixed(wall->direction.x) < 0x400;
+    if (toolIndex == TOOL_WINDOW) {
+        openingKind = DOOR_WINDOW;
+        openingWidthCm = windowSizesCm[chosenWindowSizeIndex][0];
+        openingLengthMm = DollScaleMm(windowSizesCm[chosenWindowSizeIndex][1]);
         if (horiz) goto none;                   /* kein Fenster im Boden */
     } else {
-        hitCm = doorCm;
-        hitKind = horiz ? DK_STAIR : doorKind;
-        hitLen = DollMm(horiz ? STAIR_CM : DOOR_CM);
+        openingWidthCm = chosenDoorWidthCm;
+        openingKind = horiz ? DOOR_STAIR : chosenDoorKind;
+        openingLengthMm = DollScaleMm(horiz ? STAIR_LENGTH_CM : DOOR_HEIGHT_CM);
         if (!horiz && !vert) goto none;         /* keine Tuer im Dach */
     }
-    half = PtFromMm(hitLen) / 2;
-    if (w->len < 2 * half) goto none;           /* Brett zu kurz */
-    if (tool == T_DOOR && vert) {
+    half = PointsFromMm(openingLengthMm) / 2;
+    if (wall->length < 2 * half) goto none;           /* Brett zu kurz */
+    if (toolIndex == TOOL_DOOR && vert) {
         /* naechsten Boden unter der Maus suchen, der an diese Wand
          * stoesst; low = seine Oberseite */
-        low = ((sdword) w->a.y > (sdword) w->b.y) ? w->a.y : w->b.y;
-        for (i = 0; i < nWalls; i++) {
-            q = &walls[i];
-            if (AbsW(q->u.y) >= 0x400) continue;
-            y = q->a.y - q->th / 2;
-            if ((sdword) q->a.y < (sdword) p->y || (sdword) y > (sdword) low) continue;
-            if ((sdword) (w->a.x + w->th) < (sdword) ((sdword) q->u.x > 0 ? q->a.x : q->b.x) ||
-                (sdword) (w->a.x - w->th) > (sdword) ((sdword) q->u.x > 0 ? q->b.x : q->a.x)) continue;
+        low = ((sdword) wall->start.y > (sdword) wall->end.y) ? wall->start.y : wall->end.y;
+        for (i = 0; i < wallCount; i++) {
+            otherWall = &walls[i];
+            if (AbsoluteFixed(otherWall->direction.y) >= 0x400) continue;
+            y = otherWall->start.y - otherWall->thickness / 2;
+            if ((sdword) otherWall->start.y < (sdword) point->y || (sdword) y > (sdword) low) continue;
+            if ((sdword) (wall->start.x + wall->thickness) < (sdword) ((sdword) otherWall->direction.x > 0 ? otherWall->start.x : otherWall->end.x) ||
+                (sdword) (wall->start.x - wall->thickness) > (sdword) ((sdword) otherWall->direction.x > 0 ? otherWall->end.x : otherWall->start.x)) continue;
             low = y;
         }
-        pos = low - half;                       /* y der Mitte */
-        pos = ((sdword) w->u.y > 0) ? pos - w->a.y : w->a.y - pos;
+        /* Die Oeffnung steht auf dem Boden: Mitte ist Bodenoberkante
+         * minus halbe Laenge. Danach wird aus der Blatt-y-Lage die
+         * Lage laengs des Bretts, je nach seiner Richtung. */
+        positionAlong = low - half;                       /* y der Mitte */
+        positionAlong = ((sdword) wall->direction.y > 0) ? positionAlong - wall->start.y : wall->start.y - positionAlong;
     } else {
         /* Abstand der Kante vom Anfang des Bretts einrasten */
-        pos = PtFromMm(SnapMm(MmFromPt(pos - half))) + half;
+        positionAlong = PointsFromMm(SnapToGridMm(MmFromPoints(positionAlong - half))) + half;
     }
     /* ganz auf dem Brett halten */
-    if ((sdword) pos < (sdword) half) pos = half;
-    if ((sdword) (pos + half) > (sdword) w->len) pos = w->len - half;
-    hitPos = pos;
+    if ((sdword) positionAlong < (sdword) half) positionAlong = half;
+    if ((sdword) (positionAlong + half) > (sdword) wall->length) positionAlong = wall->length - half;
+    openingPosition = positionAlong;
     return TRUE;
 none:
-    hitWall = MAXWALL;
+    openingWallIndex = WALL_MAX;
     return FALSE;
 }
 
 /***********************************************************************
- *              WallBox
+ *              AddWallBox
  ***********************************************************************
  * ZWECK:       Rechteck in Richtung eines Bretts anlegen. So sehen
  *              Oeffnungen in waagrechten, senkrechten und schraegen
  *              Brettern gleich aus.
- * PARAMETER:   c, u    Mitte und Richtung des Bretts
- *              w, h    Groesse laengs und quer
- *              fill, line, mark, id   wie bei SetStyle()
+ * PARAMETER:   center, direction  Mitte und Richtung des Bretts
+ *              widthAlongFixed, heightAcrossFixed  Groesse laengs
+ *                     und quer (16.16)
+ *              fillColor, lineColor, objectMark, catalogId  wie bei
+ *                     ApplyLineStyle()
  ***********************************************************************/
 static void
-WallBox(FPt *c, FPt *u, WWFixedAsDWord w, WWFixedAsDWord h, byte fill, byte line,
-        word mark, word id)
+AddWallBox(FixedPoint *center, FixedPoint *direction, WWFixedAsDWord widthAlongFixed, WWFixedAsDWord heightAcrossFixed, byte fillColor, byte lineColor,
+        word objectMark, word catalogId)
 {
-    optr o = NewShape((ClassStruct *) &RectClass, c, w, h, u);
+    optr object = CreateShape((ClassStruct *) &RectClass, center, widthAlongFixed, heightAcrossFixed, direction);
 
-    SetStyle(o, fill, line, HAIRLINE, LE_BUTTCAP, mark, id);
-    AddShape(o);
+    ApplyLineStyle(object, fillColor, lineColor, HAIRLINE, LE_BUTTCAP, objectMark, catalogId);
+    AddShapeToBody(object);
 }
 
 /***********************************************************************
- *              AddOpening
+ *              AddOpeningShape
  ***********************************************************************
- * ZWECK:       Oeffnung einsetzen, die FindOpening() gefunden hat. Ein
+ * ZWECK:       Oeffnung einsetzen, die FindOpeningAtPoint() gefunden hat. Ein
  *              weisses Rechteck deckt das Brett ab, Tuerblatt oder Scheibe
  *              kommen darueber. Alles ist eine Gruppe.
  * HINWEIS:     Das Brett selbst bleibt ganz. Nach dem Loeschen der
  *              Oeffnung ist es wieder wie vorher.
  ***********************************************************************/
 static void
-AddOpening(void)
+AddOpeningShape(void)
 {
-    Wall *w = &walls[hitWall];
-    WWFixedAsDWord len = PtFromMm(hitLen), th = w->th;
-    FPt  c, u = w->u;
+    Wall *wall = &walls[openingWallIndex];
+    WWFixedAsDWord length = PointsFromMm(openingLengthMm), wallThickness = wall->thickness;
+    FixedPoint  center, wallDirection = wall->direction;
 
-    Along(&c, &w->a, &u, hitPos);
-    Deselect();
+    /* Mitte aus Brettanfang plus Lage laengs der Richtung. Die
+     * Abdeckung ist um HAIRLINE dicker als das Brett, damit keine
+     * Kante des Bretts durchscheint; Tuerblatt und Scheibe sind ein
+     * Drittel so dick und liegen mittig darueber. Marke und Nummer
+     * der Abdeckung kodieren Art und Breite fuer gteil.goh. */
+    PointAlong(&center, &wall->start, &wallDirection, openingPosition);
+    DeselectAllShapes();
     /* weisse Abdeckung; sie traegt die Marke der ganzen Gruppe */
-    WallBox(&c, &u, len, th + HAIRLINE, C_WHT, C_BLK, MARK_OPENING,
-            hitKind * OPEN_KIND + hitCm);
-    if (hitKind == DK_WINDOW) WallBox(&c, &u, len, th / 3, C_WATER, C_BLK, 0, 0);
-    if (hitKind == DK_DOOR)   WallBox(&c, &u, len, th / 3, C_WOOD, C_BLK, 0, 0);
-    if (hitKind == DK_WINDOW || hitKind == DK_DOOR) GroupSelected();
+    AddWallBox(&center, &wallDirection, length, wallThickness + HAIRLINE, COLOR_WHITE, COLOR_BLACK, MARK_OPENING,
+            openingKind * OPENING_KIND_FACTOR + openingWidthCm);
+    if (openingKind == DOOR_WINDOW) AddWallBox(&center, &wallDirection, length, wallThickness / 3, COLOR_WATER, COLOR_BLACK, 0, 0);
+    if (openingKind == DOOR_DOOR)   AddWallBox(&center, &wallDirection, length, wallThickness / 3, COLOR_WOOD, COLOR_BLACK, 0, 0);
+    if (openingKind == DOOR_WINDOW || openingKind == DOOR_DOOR) GroupSelectedShapes();
 }
 
 #pragma code_seg("ToolCode")
 
 /***********************************************************************
- *              PlaceSymbol
+ *              PlaceSymbolPreview
  ***********************************************************************
- * ZWECK:       Lage eines Moebels bestimmen (symPos).
+ * ZWECK:       Lage eines Moebels bestimmen (symbolPosition).
  * VORGEHEN:    Was steht, kommt auf den naechsten Boden unter der Maus,
  *              Deckenlampen haengen sich an die Decke darueber. Ragt das
  *              Stueck in eine Wand, wird es davor geschoben. Alles andere
  *              bleibt, wo die Maus ist, auf dem Fangraster.
- * PARAMETER:   p      Mauspunkt
- *              putId, putW, putH   Stueck und Groesse in mm
+ * PARAMETER:   point  Mauspunkt auf dem Blatt (16.16)
+ *              placedSymbolId, placedWidthMm, placedHeightMm
+ *                     Stueck und Groesse in mm (globale Werte)
+ * ZUSTAND:     Ergebnis steht in symbolPosition (Blatt, 16.16).
+ *              candidateMm haelt nacheinander Boden- oder Decken-
+ *              hoehe und danach den noetigen Wandabstand.
  ***********************************************************************/
 static void
-PlaceSymbol(FPt *p)
+PlaceSymbolPreview(FixedPoint *point)
 {
-    sdword x = SnapMm(MmFromPt(p->x)), y = SnapMm(MmFromPt(p->y)), t, gap;
-    byte   place = syms[putId].place;
+    sdword positionXMm = SnapToGridMm(MmFromPoints(point->x)), positionYMm = SnapToGridMm(MmFromPoints(point->y)), candidateMm, gap;
+    byte   symbolPlaceKind = catalogPieces[placedSymbolId].placeKind;
     word   i;
-    Board  *b;
+    Board  *board;
 
-    if (opts & OP_FLOOR) {
-        if (place <= P_MID && FloorBelow(x, y, &t)) y = t - putH / 2 - (putH & 1);
-        if (place == P_CEIL && CeilAbove(x, y, &t)) y = t + putH / 2;
-        for (i = 0; i < nBoards; i++) {
-            b = &boards[i];
-            if (b->dir != BD_VERT || y < b->y0 || y > b->y1) continue;
-            t = b->th / 2 + (putW + 1) / 2;     /* so weit muss es weg sein */
-            gap = x - b->x0;
-            if (AbsL(gap) >= t) continue;
-            x = (gap < 0) ? b->x0 - t : b->x0 + t;
+    if (planOptions & OPTION_FLOOR) {
+        if (symbolPlaceKind <= PLACE_MIDDLE && FindFloorBelow(positionXMm, positionYMm, &candidateMm)) positionYMm = candidateMm - placedHeightMm / 2 - (placedHeightMm & 1);
+        if (symbolPlaceKind == PLACE_CEILING && FindCeilingAbove(positionXMm, positionYMm, &candidateMm)) positionYMm = candidateMm + placedHeightMm / 2;
+        for (i = 0; i < boardCount; i++) {
+            board = &boards[i];
+            if (board->directionKind != BOARD_VERTICAL || positionYMm < board->y0 || positionYMm > board->y1) continue;
+            candidateMm = board->thickness / 2 + (placedWidthMm + 1) / 2;     /* so weit muss es weg sein */
+            gap = positionXMm - board->x0;
+            /* Ragt das Stueck in eine senkrechte Wand, wird es auf
+             * die Seite geschoben, von der die Maus kommt; der
+             * Abstand ist halbe Brettdicke plus halbe Stueckbreite,
+             * aufgerundet, damit nichts ueberlappt. */
+            if (AbsoluteMm(gap) >= candidateMm) continue;
+            positionXMm = (gap < 0) ? board->x0 - candidateMm : board->x0 + candidateMm;
         }
     }
-    symPos.x = PtFromMm(x);
-    symPos.y = PtFromMm(y);
+    symbolPosition.x = PointsFromMm(positionXMm);
+    symbolPosition.y = PointsFromMm(positionYMm);
 }
 
 /***********************************************************************
- *              ShowMove
+ *              ShowDragPreview
  ***********************************************************************
  * ZWECK:       Vorschau und Statuszeile fuer die augenblickliche Lage.
  *              Erzeugt noch keine Objekte.
- * VORGEHEN:    Jeder Zweig sammelt Striche mit GhostAdd/GhostBox und
- *              baut in buf den Text der Statuszeile zusammen. s zeigt
- *              dabei immer auf das Ende des Textes. Die Woerter stehen
- *              als Felder in StrWords (gplan.goh).
+ * VORGEHEN:    Jeder Zweig sammelt Striche mit AddGhostLine und
+ *              AddGhostBox und baut in textBuffer den Text der
+ *              Statuszeile zusammen; textStart zeigt dabei immer
+ *              auf das Ende des Textes. Die Woerter stehen als
+ *              Felder in StrWords (gplan.goh). Erzeugt wird hier
+ *              noch kein Objekt, nur Vorschau und Text.
  ***********************************************************************/
 static void _near
-ShowMove(void)
+ShowDragPreview(void)
 {
-    char  buf[120], *s = buf;
-    FPt   u, c;
-    WWFixedAsDWord len, a, half;
-    sdword w, h;
-    static const FPt ux = { 0x10000, 0 };
+    char  textBuffer[120], *textStart = textBuffer;
+    FixedPoint   dragDirection, center;
+    WWFixedAsDWord length, angleDegrees, wallThicknessFixed;
+    sdword clearWidthMm, clearHeightMm;
+    static const FixedPoint unitDirection = { 0x10000, 0 };
 
-    switch (curTool) {
-        case T_WALL:
-        case T_DIM:
-            if (!Direction(&p0, &p1, &u, &len)) break;
-            c.x = p0.x + (sdword) (p1.x - p0.x) / 2;
-            c.y = p0.y + (sdword) (p1.y - p0.y) / 2;
-            if (curTool == T_WALL) GhostBox(&c, &u, len, PtFromMm(wallMm));
-            else GhostAdd(&p0, &p1);
-            s = PutField(s, @StrWords, 0);
-            s = PutCm(s, MmFromPt(len));
-            s = PutS(s, " cm");
-            if (AbsW(u.x) > 0x200 && AbsW(u.y) > 0x200) {
+    switch (currentTool) {
+        case TOOL_WALL:
+        case TOOL_DIMENSION:
+            if (!DirectionAndLength(&dragStart, &dragEnd, &dragDirection, &length)) break;
+            center.x = dragStart.x + (sdword) (dragEnd.x - dragStart.x) / 2;
+            center.y = dragStart.y + (sdword) (dragEnd.y - dragStart.y) / 2;
+            if (currentTool == TOOL_WALL) AddGhostBox(&center, &dragDirection, length, PointsFromMm(wallThicknessMm));
+            else AddGhostLine(&dragStart, &dragEnd);
+            textStart = AppendListField(textStart, @StrWords, 0);
+            textStart = AppendCentimeters(textStart, MmFromPoints(length));
+            textStart = AppendText(textStart, " cm");
+            if (AbsoluteFixed(dragDirection.x) > 0x200 && AbsoluteFixed(dragDirection.y) > 0x200) {
                 /* Winkel wie in "Brett nach Mass": 0 = rechts, 90 = oben */
-                s = PutField(s, @StrWords, 1);
-                a = GrQuickArcSine(AbsW(u.y), 1);
-                if ((sdword) u.x < 0) a = MakeWWFixed(180) - a;
-                if ((sdword) u.y > 0) a = MakeWWFixed(360) - a;
-                s = PutN(s, IntegerOf(a + 0x8000), 1);
-                s = PutS(s, "\241");
+                textStart = AppendListField(textStart, @StrWords, 1);
+                /* Winkel nur bei wirklich schraegen Brettern zeigen
+                 * (beide Komponenten ueber 0x200). GrQuickArcSine
+                 * liefert 0 bis 90 Grad; die beiden Korrekturen machen
+                 * daraus 0 bis 360, gerundet mit halbem Grad 0x8000. */
+                angleDegrees = GrQuickArcSine(AbsoluteFixed(dragDirection.y), 1);
+                if ((sdword) dragDirection.x < 0) angleDegrees = MakeWWFixed(180) - angleDegrees;
+                if ((sdword) dragDirection.y > 0) angleDegrees = MakeWWFixed(360) - angleDegrees;
+                textStart = AppendNumber(textStart, IntegerOf(angleDegrees + 0x8000), 1);
+                textStart = AppendText(textStart, "\241");
             }
             break;
-        case T_ROOM:
-            c.x = p0.x + (sdword) (p1.x - p0.x) / 2;
-            c.y = p0.y + (sdword) (p1.y - p0.y) / 2;
-            /* p0 und p1 liegen auf den Brettmitten: aussen kommt eine
+        case TOOL_ROOM:
+            center.x = dragStart.x + (sdword) (dragEnd.x - dragStart.x) / 2;
+            center.y = dragStart.y + (sdword) (dragEnd.y - dragStart.y) / 2;
+            /* dragStart und dragEnd liegen auf den Brettmitten: aussen kommt eine
              * halbe Brettdicke je Seite dazu, innen geht sie ab */
-            half = PtFromMm(wallMm);
-            GhostBox(&c, (FPt *) &ux, AbsW(p1.x - p0.x) + half, AbsW(p1.y - p0.y) + half);
-            w = MmFromPt(AbsW(p1.x - p0.x)) - wallMm;
-            h = MmFromPt(AbsW(p1.y - p0.y)) - wallMm;
-            if (w <= 0 || h <= 0) break;
-            GhostBox(&c, (FPt *) &ux, PtFromMm(w), PtFromMm(h));
+            wallThicknessFixed = PointsFromMm(wallThicknessMm);
+            AddGhostBox(&center, (FixedPoint *) &unitDirection, AbsoluteFixed(dragEnd.x - dragStart.x) + wallThicknessFixed, AbsoluteFixed(dragEnd.y - dragStart.y) + wallThicknessFixed);
+            clearWidthMm = MmFromPoints(AbsoluteFixed(dragEnd.x - dragStart.x)) - wallThicknessMm;
+            clearHeightMm = MmFromPoints(AbsoluteFixed(dragEnd.y - dragStart.y)) - wallThicknessMm;
+            if (clearWidthMm <= 0 || clearHeightMm <= 0) break;
+            AddGhostBox(&center, (FixedPoint *) &unitDirection, PointsFromMm(clearWidthMm), PointsFromMm(clearHeightMm));
             /* innen in cm, dahinter die Hoehe des Vorbilds */
-            s = PutF(s, @StrWords, 2, w, h, h * dollScale / 10);
+            textStart = AppendFormattedField(textStart, @StrWords, 2, clearWidthMm, clearHeightMm, clearHeightMm * dollScaleDenominator / 10);
             break;
-        case T_DOOR:
-        case T_WINDOW:
-            if (hitWall == MAXWALL) break;
-            u = walls[hitWall].u;
-            Along(&c, &walls[hitWall].a, &u, hitPos);
-            GhostBox(&c, &u, PtFromMm(hitLen), walls[hitWall].th);
-            s = PutField(s, @StrOpen, hitKind);
-            s = PutF(s, @StrWords, 3, hitLen, DollMm(hitCm), 0);
+        case TOOL_DOOR:
+        case TOOL_WINDOW:
+            if (openingWallIndex == WALL_MAX) break;
+            dragDirection = walls[openingWallIndex].direction;
+            PointAlong(&center, &walls[openingWallIndex].start, &dragDirection, openingPosition);
+            AddGhostBox(&center, &dragDirection, PointsFromMm(openingLengthMm), walls[openingWallIndex].thickness);
+            textStart = AppendListField(textStart, @StrOpen, openingKind);
+            textStart = AppendFormattedField(textStart, @StrWords, 3, openingLengthMm, DollScaleMm(openingWidthCm), 0);
             break;
-        case T_SYMBOL:
-        case T_LAMP:
-            GhostBox(&symPos, (FPt *) &ux, PtFromMm(putW), PtFromMm(putH));
-            s = PutField(s, @StrSyms, putId);
-            s = PutF(s, @StrWords, 4, putW, putH, 0);
+        case TOOL_SYMBOL:
+        case TOOL_LAMP:
+            AddGhostBox(&symbolPosition, (FixedPoint *) &unitDirection, PointsFromMm(placedWidthMm), PointsFromMm(placedHeightMm));
+            textStart = AppendListField(textStart, @StrSyms, placedSymbolId);
+            textStart = AppendFormattedField(textStart, @StrWords, 4, placedWidthMm, placedHeightMm, 0);
             break;
     }
-    if (s != buf) Status(buf);
+    if (textStart != textBuffer) SetStatusText(textBuffer);
 }
 
 /***********************************************************************
- *              ToolStart
+ *              StartToolDrag
  ***********************************************************************
  * ZWECK:       Maustaste gedrueckt: Zug beginnen.
- * PARAMETER:   p   Mauspunkt auf dem Blatt
+ * PARAMETER:   point  Mauspunkt auf dem Blatt (16.16)
  * VORGEHEN:    Bretter einmal einsammeln (sie aendern sich waehrend des
  *              Zugs nicht), dann je nach Werkzeug den Anfangspunkt
  *              einrasten, das Brett suchen oder das Moebel hinstellen.
  ***********************************************************************/
 static void _near
-ToolStart(FPt *p)
+StartToolDrag(FixedPoint *point)
 {
-    word d;
+    word depthMm;
 
     CollectWalls();
-    p0 = p1 = *p;
-    hitWall = MAXWALL;
-    switch (curTool) {
-        case T_WALL:
-        case T_ROOM:
-        case T_DIM:
-            SnapPoint(&p0, NULL, FALSE);
-            p1 = p0;
+    dragStart = dragEnd = *point;
+    openingWallIndex = WALL_MAX;
+    switch (currentTool) {
+        case TOOL_WALL:
+        case TOOL_ROOM:
+        case TOOL_DIMENSION:
+            SnapMousePoint(&dragStart, NULL, FALSE);
+            dragEnd = dragStart;
             break;
-        case T_DOOR:
-        case T_WINDOW:
-            FindOpening(p, curTool);
+        case TOOL_DOOR:
+        case TOOL_WINDOW:
+            FindOpeningAtPoint(point, currentTool);
             break;
-        case T_LAMP:
-            putId = lampId;
-            SymSize(putId, &putW, &putH, &d);
+        case TOOL_LAMP:
+            placedSymbolId = chosenLampId;
+            /* Lampe: Groesse aus dem Katalog, Tiefe wird hier nicht
+             * gebraucht und landet in depthMm. Moebel: Groesse aus
+             * dem Auswahlfenster. Danach derselbe Platzierungsweg. */
+            CatalogPieceSize(placedSymbolId, &placedWidthMm, &placedHeightMm, &depthMm);
             goto place;
-        case T_SYMBOL:
-            putId = symId;
-            putW = symW;
-            putH = symH;
+        case TOOL_SYMBOL:
+            placedSymbolId = chosenSymbolId;
+            placedWidthMm = chosenWidthMm;
+            placedHeightMm = chosenHeightMm;
         place:
-            needAnalyse = TRUE;
+            analysisNeeded = TRUE;
             MakeBoards();                       /* Boeden zum Hinstellen */
             MergeBoards();
-            PlaceSymbol(p);
+            PlaceSymbolPreview(point);
             break;
     }
-    ShowMove();
-    GhostShow();
+    ShowDragPreview();
+    ShowGhostLines();
 }
 
 /***********************************************************************
- *              ToolMove
+ *              MoveToolDrag
  ***********************************************************************
  * ZWECK:       Maus bei gedrueckter Taste bewegt: Lage neu bestimmen und
  *              die Vorschau erneuern.
- * PARAMETER:   p   Mauspunkt auf dem Blatt
+ * PARAMETER:   point  Mauspunkt auf dem Blatt (16.16)
  ***********************************************************************/
 static void _near
-ToolMove(FPt *p)
+MoveToolDrag(FixedPoint *point)
 {
-    FPt q = *p;
+    FixedPoint otherPoint = *point;
 
-    switch (curTool) {
-        case T_WALL:
-        case T_DIM:
-            SnapPoint(&q, &p0, (opts & OP_ORTHO) != 0);
+    switch (currentTool) {
+        case TOOL_WALL:
+        case TOOL_DIMENSION:
+            SnapMousePoint(&otherPoint, &dragStart, (planOptions & OPTION_ORTHOGONAL) != 0);
             break;
-        case T_ROOM:
-            SnapPoint(&q, NULL, FALSE);
+        case TOOL_ROOM:
+            SnapMousePoint(&otherPoint, NULL, FALSE);
             break;
-        case T_DOOR:
-        case T_WINDOW:
-            FindOpening(&q, curTool);
+        case TOOL_DOOR:
+        case TOOL_WINDOW:
+            FindOpeningAtPoint(&otherPoint, currentTool);
             break;
-        case T_SYMBOL:
-        case T_LAMP:
-            PlaceSymbol(&q);
+        case TOOL_SYMBOL:
+        case TOOL_LAMP:
+            PlaceSymbolPreview(&otherPoint);
             break;
     }
     /* nur neu zeichnen, wenn sich etwas bewegt hat */
-    if (curTool <= T_ROOM || curTool == T_DIM)
-        if (q.x == p1.x && q.y == p1.y) return;
-    p1 = q;
-    GhostHide();
-    ShowMove();
-    GhostShow();
+    if (currentTool <= TOOL_ROOM || currentTool == TOOL_DIMENSION)
+        if (otherPoint.x == dragEnd.x && otherPoint.y == dragEnd.y) return;
+    dragEnd = otherPoint;
+    HideGhostLines();
+    ShowDragPreview();
+    ShowGhostLines();
 }
 
 /***********************************************************************
- *              AddRoom
+ *              AddRoomBoards
  ***********************************************************************
  * ZWECK:       Zimmer aus vier Brettern anlegen, auf Wunsch mit Name und
  *              Massen.
- * PARAMETER:   a, b   gegenueberliegende Ecken, gemessen auf den
- *                     Mittellinien der Bretter
+ * PARAMETER:   startPoint, endPoint  gegenueberliegende Ecken,
+ *                     gemessen auf den Mittellinien der Bretter
+ * VORGEHEN:    Vier Bretter reihum zwischen den Ecken, dazu auf
+ *              Wunsch die Beschriftung an der oberen Kante. Alles
+ *              ist ein Rueckgaengig-Schritt; zu kleine Zimmer
+ *              werden mit Meldung abgelehnt.
  ***********************************************************************/
 static void
-AddRoom(FPt *a, FPt *b)
+AddRoomBoards(FixedPoint *startPoint, FixedPoint *endPoint)
 {
-    FPt q[4];
+    FixedPoint cornerPoint[4];
     word i;
-    sdword w = MmFromPt(AbsW(b->x - a->x)) - wallMm;
-    sdword h = MmFromPt(AbsW(b->y - a->y)) - wallMm;
+    sdword clearWidthMm = MmFromPoints(AbsoluteFixed(endPoint->x - startPoint->x)) - wallThicknessMm;
+    sdword clearHeightMm = MmFromPoints(AbsoluteFixed(endPoint->y - startPoint->y)) - wallThicknessMm;
 
-    /* w, h sind lichte Masse; unter 2 cm ist es kein Zimmer */
-    if (w < 20 || h < 20) { Tell(@StrSmall); return; }
-    q[0] = *a;
-    q[1].x = b->x; q[1].y = a->y;
-    q[2] = *b;
-    q[3].x = a->x; q[3].y = b->y;
-    UndoBegin(@UndoRoom);
-    MakeBegin();
-    Deselect();
-    for (i = 0; i < 4; i++) AddWall(&q[i], &q[(i + 1) & 3], wallMm);
-    if (opts & OP_ROOMLABEL)
-        AddRoomLabel(a->x + (sdword) (b->x - a->x) / 2,
-                     (((sdword) a->y < (sdword) b->y) ? a->y : b->y) + PtFromMm(wallMm) / 2,
-                     w, h);
-    MakeEnd();
-    UndoEnd();
+    /* Lichte Masse sind Eckenabstand minus eine Brettdicke, weil
+     * die Ecken auf den Mittellinien liegen. */
+    /* clearWidthMm und clearHeightMm sind lichte Masse; unter 2 cm
+     * ist es kein Zimmer */
+    if (clearWidthMm < 20 || clearHeightMm < 20) { ShowMessage(@StrSmall); return; }
+    cornerPoint[0] = *startPoint;
+    cornerPoint[1].x = endPoint->x; cornerPoint[1].y = startPoint->y;
+    cornerPoint[2] = *endPoint;
+    cornerPoint[3].x = startPoint->x; cornerPoint[3].y = endPoint->y;
+    BeginUndoChain(@UndoRoom);
+    BeginMakeGroup();
+    DeselectAllShapes();
+    for (i = 0; i < 4; i++) AddWallShape(&cornerPoint[i], &cornerPoint[(i + 1) & 3], wallThicknessMm);
+    if (planOptions & OPTION_ROOM_LABEL)
+        AddRoomLabel(startPoint->x + (sdword) (endPoint->x - startPoint->x) / 2,
+                     (((sdword) startPoint->y < (sdword) endPoint->y) ? startPoint->y : endPoint->y) + PointsFromMm(wallThicknessMm) / 2,
+                     clearWidthMm, clearHeightMm);
+    EndMakeGroup();
+    EndUndoChain();
 }
 
 /***********************************************************************
- *              Finish
+ *              FinishDrag
  ***********************************************************************
  * ZWECK:       Objekte des Zugs erzeugen. Danach ist nichts markiert,
  *              damit man gleich weiterzeichnen kann und die Griffe nicht
  *              ueber der Zeichnung liegen.
- * VORGEHEN:    UndoBegin/MakeBegin ... MakeEnd/UndoEnd fasst alles zu
+ * VORGEHEN:    BeginUndoChain/BeginMakeGroup ... EndMakeGroup/EndUndoChain fasst alles zu
  *              einem Schritt fuer "Rueckgaengig" zusammen (gobj.goh).
  *              break zeigt wieder die Erklaerung des Werkzeugs, return
  *              laesst die Masse in der Statuszeile stehen.
  ***********************************************************************/
 static void _near
-Finish(void)
+FinishDrag(void)
 {
-    WWFixedAsDWord len;
-    RoomBox box;
-    FPt   u;
+    WWFixedAsDWord length;
+    RoomBox roomBox;
+    FixedPoint   direction;
 
-    GhostHide();
-    switch (curTool) {
-        case T_WALL:
-            if (!Direction(&p0, &p1, &u, &len)) break;
-            UndoBegin(@UndoWall);
-            MakeBegin();
-            Deselect();
-            AddWall(&p0, &p1, wallMm);
-            MakeEnd();
-            UndoEnd();
-            lastEnd = p1;                       /* fuer "Brett nach Mass" */
-            haveLast = TRUE;
+    HideGhostLines();
+    switch (currentTool) {
+        case TOOL_WALL:
+            if (!DirectionAndLength(&dragStart, &dragEnd, &direction, &length)) break;
+            BeginUndoChain(@UndoWall);
+            BeginMakeGroup();
+            DeselectAllShapes();
+            AddWallShape(&dragStart, &dragEnd, wallThicknessMm);
+            EndMakeGroup();
+            EndUndoChain();
+            lastWallEnd = dragEnd;                       /* fuer "Brett nach Mass" */
+            haveLastWallEnd = TRUE;
             return;                             /* Laenge bleibt stehen */
-        case T_ROOM:
-            if (p0.x == p1.x && p0.y == p1.y) break;
-            AddRoom(&p0, &p1);
+        case TOOL_ROOM:
+            if (dragStart.x == dragEnd.x && dragStart.y == dragEnd.y) break;
+            AddRoomBoards(&dragStart, &dragEnd);
             return;
-        case T_DIM:
-            if (!Direction(&p0, &p1, &u, &len)) break;
-            UndoBegin(@UndoDim);
-            MakeBegin();
-            AddDimension(&p0, &p1);
-            MakeEnd();
-            UndoEnd();
+        case TOOL_DIMENSION:
+            if (!DirectionAndLength(&dragStart, &dragEnd, &direction, &length)) break;
+            BeginUndoChain(@UndoDim);
+            BeginMakeGroup();
+            AddDimensionShape(&dragStart, &dragEnd);
+            EndMakeGroup();
+            EndUndoChain();
             return;
-        case T_DOOR:
-        case T_WINDOW:
-            if (hitWall == MAXWALL) { Tell(@StrNoWall); break; }
-            UndoBegin(@UndoOpening);
-            MakeBegin();
-            AddOpening();
-            MakeEnd();
-            UndoEnd();
+        case TOOL_DOOR:
+        case TOOL_WINDOW:
+            if (openingWallIndex == WALL_MAX) { ShowMessage(@StrNoWall); break; }
+            BeginUndoChain(@UndoOpening);
+            BeginMakeGroup();
+            AddOpeningShape();
+            EndMakeGroup();
+            EndUndoChain();
             return;
-        case T_SYMBOL:
-        case T_LAMP:
-            UndoBegin(@UndoSymbol);
-            MakeBegin();
-            InsertSymbol(putId, &symPos, putW, putH);
-            MakeEnd();
-            UndoEnd();
+        case TOOL_SYMBOL:
+        case TOOL_LAMP:
+            BeginUndoChain(@UndoSymbol);
+            BeginMakeGroup();
+            InsertCatalogPiece(placedSymbolId, &symbolPosition, placedWidthMm, placedHeightMm);
+            EndMakeGroup();
+            EndUndoChain();
             return;
-        case T_AREA:
-            /* RoomArea markiert die alten Beschriftungen des Raums, darum
+        case TOOL_AREA:
+            /* FindRoomArea markiert die alten Beschriftungen des Raums, darum
              * vorher alles andere abwaehlen */
-            Deselect();
-            switch (RoomArea(&p0, &box)) {
-                case RA_WALL: Tell(@StrInWall); break;
-                case RA_OPEN: Tell(@StrNotClosed); break;
+            DeselectAllShapes();
+            switch (FindRoomArea(&dragStart, &roomBox)) {
+                case ROOM_AREA_WALL: ShowMessage(@StrInWall); break;
+                case ROOM_AREA_OPEN: ShowMessage(@StrNotClosed); break;
                 default:
-                    UndoBegin(@UndoArea);
+                    BeginUndoChain(@UndoArea);
                     /* alte Beschriftungen dieses Raums ersetzen */
-                    if (@call gBody::MSG_GB_GET_NUM_SELECTED_GROBJS())
-                        @call gBody::MSG_GB_DELETE_SELECTED_GROBJS();
-                    MakeBegin();
-                    AddRoomLabel(box.x, box.top, box.w, box.h);
-                    MakeEnd();
-                    UndoEnd();
+                    if (@call activeBody::MSG_GB_GET_NUM_SELECTED_GROBJS())
+                        @call activeBody::MSG_GB_DELETE_SELECTED_GROBJS();
+                    BeginMakeGroup();
+                    AddRoomLabel(roomBox.centerX, roomBox.topY, roomBox.widthMm, roomBox.heightMm);
+                    EndMakeGroup();
+                    EndUndoChain();
             }
             break;
     }
-    StatusHint();
+    ShowToolHint();
 }
 
-/* Maustaste losgelassen: Objekte erzeugen, Markierung aufheben */
+/* Maustaste losgelassen: Objekte erzeugen, Markierung aufheben.
+ * Danach wird bei Stuecken mit runden Ecken das Blatt neu
+ * gezeichnet, weil sonst Reste der Markierung stehen bleiben. */
 static void _near
-ToolEnd(void)
+EndToolDrag(void)
 {
-    const SymEl *e;
+    const PlanElement *element;
     Boolean redraw;
 
-    Finish();
-    Deselect();
+    FinishDrag();
+    DeselectAllShapes();
     /* Bei runden Ecken (der Radius wird nachtraeglich gesetzt) bleiben
      * Reste der Markierung auf dem Bildschirm. Sie verschwinden, wenn das
      * Blatt neu gezeichnet wird */
     redraw = FALSE;
-    if (curTool == T_SYMBOL || curTool == T_LAMP)
-        for (e = syms[putId].el; e->t != E_END; e++)
-            if (e->t == E_ROUND) redraw = TRUE;
-    if (redraw) @call gBody::MSG_GB_INVALIDATE();
+    if (currentTool == TOOL_SYMBOL || currentTool == TOOL_LAMP)
+        for (element = catalogPieces[placedSymbolId].elements; element->kind != ELEMENT_END; element++)
+            if (element->kind == ELEMENT_ROUND) redraw = TRUE;
+    if (redraw) @call activeBody::MSG_GB_INVALIDATE();
 }
 
 /***********************************************************************
@@ -813,40 +904,48 @@ ToolEnd(void)
  * bekommt sie die GrObj-Bibliothek wie in GeoDraw (@callsuper).
  * "LARGE" heissen die Nachrichten, weil ihre Koordinaten 32 Bit haben.
  ***********************************************************************/
-/* Mauskoordinaten (32 Bit ganz + 16 Bit Bruch) in unser 16.16 wandeln */
+/* Mauskoordinaten (32 Bit ganz + 16 Bit Bruch) in unser 16.16
+ * wandeln: Ganzzahl um 16 Bit schieben und Bruchteil dazu. Der
+ * obere Teil der 32-Bit-Ganzzahl geht dabei verloren; so grosse
+ * Blaetter kommen hier nicht vor. */
 static void _near
-MousePoint(LargeMouseData *md, FPt *p)
+ReadMousePoint(LargeMouseData *mouseData, FixedPoint *point)
 {
-    p->x = ((dword) md->LMD_location.PDF_x.DWF_int << 16) | md->LMD_location.PDF_x.DWF_frac;
-    p->y = ((dword) md->LMD_location.PDF_y.DWF_int << 16) | md->LMD_location.PDF_y.DWF_frac;
+    point->x = ((dword) mouseData->LMD_location.PDF_x.DWF_int << 16) | mouseData->LMD_location.PDF_x.DWF_frac;
+    point->y = ((dword) mouseData->LMD_location.PDF_y.DWF_int << 16) | mouseData->LMD_location.PDF_y.DWF_frac;
 }
 
-/* linke Maustaste gedrueckt */
+/* Linke Maustaste gedrueckt: Ist ein Puppenstuben-Werkzeug aktiv,
+ * wird der Zug begonnen und die Maus eingefangen, damit auch
+ * Bewegungen ausserhalb des Blatts ankommen; sonst arbeitet die
+ * GrObj-Bibliothek wie in GeoDraw (@callsuper). */
 @method GBodyClass, MSG_META_LARGE_START_SELECT
 {
-    FPt p;
+    FixedPoint mousePoint;
 
-    if (curTool == T_NONE) { @callsuper(); return; }
-    MousePoint(largeMouseDataStruct, &p);
+    if (currentTool == TOOL_NONE) { @callsuper(); return; }
+    ReadMousePoint(largeMouseDataStruct, &mousePoint);
     /* ein Klick macht dieses Blatt zum aktiven, mit seinem Massstab */
-    gBody = oself;
-    LoadBody();
+    activeBody = oself;
+    LoadBodySettings();
     @call self::MSG_VIS_GRAB_LARGE_MOUSE();     /* Maus auch ausserhalb melden */
     @call self::MSG_GB_GRAB_TARGET_FOCUS();
-    dragging = TRUE;
-    ToolStart(&p);
+    mouseDragging = TRUE;
+    StartToolDrag(&mousePoint);
     retVal->flags = MRF_PROCESSED;
 }
 
-/* Maus bewegt */
+/* Maus bewegt: Nur bei gedrueckter Taste wird die Vorschau
+ * nachgefuehrt; MRF_CLEAR_POINTER_IMAGE laesst den Mauszeiger neu
+ * zeichnen, damit er nicht in der Vorschau haengen bleibt. */
 @method GBodyClass, MSG_META_LARGE_PTR
 {
-    FPt p;
+    FixedPoint mousePoint;
 
-    if (curTool == T_NONE) { @callsuper(); return; }
-    if (dragging) {
-        MousePoint(largeMouseDataStruct, &p);
-        ToolMove(&p);
+    if (currentTool == TOOL_NONE) { @callsuper(); return; }
+    if (mouseDragging) {
+        ReadMousePoint(largeMouseDataStruct, &mousePoint);
+        MoveToolDrag(&mousePoint);
     }
     retVal->flags = MRF_PROCESSED | MRF_CLEAR_POINTER_IMAGE;
 }
@@ -854,18 +953,19 @@ MousePoint(LargeMouseData *md, FPt *p)
 /* GEOS meldet den Beginn des Ziehens extra; fuer uns ohne Bedeutung */
 @method GBodyClass, MSG_META_LARGE_DRAG_SELECT
 {
-    if (curTool == T_NONE) { @callsuper(); return; }
+    if (currentTool == TOOL_NONE) { @callsuper(); return; }
     retVal->flags = MRF_PROCESSED;
 }
 
-/* linke Maustaste losgelassen */
+/* Linke Maustaste losgelassen: Maus freigeben und den Zug mit
+ * EndToolDrag abschliessen, also die Objekte erzeugen. */
 @method GBodyClass, MSG_META_LARGE_END_SELECT
 {
-    if (curTool == T_NONE) { @callsuper(); return; }
-    if (dragging) {
-        dragging = FALSE;
+    if (currentTool == TOOL_NONE) { @callsuper(); return; }
+    if (mouseDragging) {
+        mouseDragging = FALSE;
         @call self::MSG_VIS_RELEASE_MOUSE();
-        ToolEnd();
+        EndToolDrag();
     }
     retVal->flags = MRF_PROCESSED;
 }
@@ -873,59 +973,65 @@ MousePoint(LargeMouseData *md, FPt *p)
 /***********************************************************************
  *              Werkzeug wechseln
  ***********************************************************************
- * ZWECK:       Werkzeug der Puppenstube einschalten (T_NONE = aus). Leiste und
+ * ZWECK:       Werkzeug der Puppenstube einschalten (TOOL_NONE = aus). Leiste und
  *              Menue zeigen dann dasselbe Werkzeug; GeoDraw steht solange
  *              auf dem Zeiger.
- * PARAMETER:   t   T_...
+ * PARAMETER:   newTool  TOOL_... oder TOOL_NONE fuer aus
  * HINWEIS:     MSG_GH_SET_CURRENT_TOOL kommt auch, wenn der Benutzer ein
  *              GeoDraw-Werkzeug waehlt, und schaltet dann unseres aus
- *              (letzte Methode in dieser Datei). toolBusy verhindert, dass
+ *              (letzte Methode in dieser Datei). toolSwitching verhindert, dass
  *              wir uns hier auf diese Weise selbst ausschalten.
  ***********************************************************************/
 static void
-SetTool(word t)
+SetCurrentTool(word newTool)
 {
-    if (dragging) {                             /* Zug abbrechen */
-        GhostHide();
-        dragging = FALSE;
-        if (gBody) @call gBody::MSG_VIS_RELEASE_MOUSE();
+    if (mouseDragging) {                             /* Zug abbrechen */
+        HideGhostLines();
+        mouseDragging = FALSE;
+        if (activeBody) @call activeBody::MSG_VIS_RELEASE_MOUSE();
     }
-    curTool = t;
-    if (t != T_NONE) {
-        toolBusy = TRUE;                        /* GHeadClass soll schweigen */
+    /* Ein laufender Zug wird vorher abgebrochen (Vorschau weg, Maus
+     * frei), damit kein halber Zug mit dem neuen Werkzeug endet. */
+    currentTool = newTool;
+    if (newTool != TOOL_NONE) {
+        toolSwitching = TRUE;                        /* GHeadClass soll schweigen */
         @call GDHead::MSG_GH_SET_CURRENT_TOOL((ClassStruct *) &PointerClass, 0);
-        toolBusy = FALSE;
-        @send GPToolList2::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(t, FALSE);
+        toolSwitching = FALSE;
+        @send GPToolList2::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(newTool, FALSE);
     } else {
         @send GPToolList2::MSG_GEN_ITEM_GROUP_SET_NONE_SELECTED(FALSE);
     }
     /* Knoepfe der Leisten: jede Gruppe schaltet ihren ein oder aus */
-    @send GPWallControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPRoomControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPAreaControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPDoorControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPWindowControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPSymbolControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPDimControl::MSG_GPC_SHOW_TOOL(t);
-    @send GPLampControl::MSG_GPC_SHOW_TOOL(t);
-    StatusHint();
+    @send GPWallControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPRoomControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPAreaControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPDoorControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPWindowControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPSymbolControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPDimControl::MSG_GPC_SHOW_TOOL(newTool);
+    @send GPLampControl::MSG_GPC_SHOW_TOOL(newTool);
+    ShowToolHint();
 }
 
-/* Esc bricht ab und schaltet auf den GeoDraw-Zeiger zurueck */
+/* Esc bricht ab und schaltet auf den GeoDraw-Zeiger zurueck. Nur
+ * der erste Tastendruck (CF_FIRST_PRESS) zaehlt; andere Tasten
+ * gehen an die Bibliothek weiter. */
 @method GBodyClass, MSG_META_KBD_CHAR
 {
-    if (curTool != T_NONE && (flags & CF_FIRST_PRESS) && (character & 0xff) == VC_ESCAPE) {
-        SetTool(T_NONE);
+    if (currentTool != TOOL_NONE && (flags & CF_FIRST_PRESS) && (character & 0xff) == VC_ESCAPE) {
+        SetCurrentTool(TOOL_NONE);
         return;
     }
     @callsuper();
 }
 
-/* Der Benutzer waehlt ein GeoDraw-Werkzeug: unseres ausschalten */
+/* Der Benutzer waehlt ein GeoDraw-Werkzeug: unseres ausschalten.
+ * toolSwitching unterscheidet das von unserem eigenen Umschalten
+ * in SetCurrentTool, das diese Nachricht ebenfalls ausloest. */
 @method GHeadClass, MSG_GH_SET_CURRENT_TOOL
 {
     @callsuper();
-    if (!toolBusy && curTool != T_NONE) SetTool(T_NONE);
+    if (!toolSwitching && currentTool != TOOL_NONE) SetCurrentTool(TOOL_NONE);
 }
 
 #pragma code_seg()

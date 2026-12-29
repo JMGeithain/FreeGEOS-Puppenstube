@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gmath.goh  -  Rechnen: Millimeter <-> Punkte, Laengen,
  *                           Zahlen als Text
  *
@@ -11,11 +11,17 @@
 
 #pragma code_seg("MathCode")
 
+/* Lesehilfe: Blattmasse sind WWFixed-Zahlen (16 Bit ganz, 16 Bit Bruch,
+ * also Punkte mal 65536). activeScale ist der Nenner des
+ * Zeichenmassstabs (10 heisst 1:10 auf dem Papier), snapGridMm die
+ * Schrittweite des Fangrasters in wirklichen Millimetern. Vorzeichen
+ * werden vor dem Runden abgetrennt, damit Plus und Minus gleich
+ * behandelt werden. */
 /* 1 mm auf dem Papier = 2,834646 Punkt, mal 65536 */
-#define PT_PER_MM   185771L
+#define POINTS_PER_MM_FIXED   185771L
 
 /***********************************************************************
- *              PtFromMm
+ *              PointsFromMm
  ***********************************************************************
  * ZWECK:       Wirkliche Laenge auf das Blatt umrechnen.
  * PARAMETER:   mm  Laenge in Millimetern
@@ -25,52 +31,66 @@
  *              langen Waenden kein Millimeter verlorengeht.
  ***********************************************************************/
 static WWFixedAsDWord
-PtFromMm(sdword mm)
+PointsFromMm(sdword millimeters)
 {
-    sdword s = gScale, q, r;
-    Boolean neg = mm < 0;
+    sdword scaleDenominator = activeScale, paperMillimeters, remainderMm;
+    Boolean isNegative = millimeters < 0;
 
-    if (neg) mm = -mm;
-    q = mm / s;
-    r = mm % s;
-    q = q * PT_PER_MM + (r * PT_PER_MM + s / 2) / s;
-    return neg ? -q : q;
+    /* Schritt 1: Betrag bilden; Schritt 2: ganze Papier-Millimeter
+     * (paperMillimeters) und Rest (remainderMm) getrennt umrechnen.
+     * Der Zuschlag scaleDenominator/2 rundet den Restanteil auf den
+     * naechsten Punkt; danach steht in paperMillimeters das Ergebnis
+     * in Punkten (16.16), nicht mehr die Papier-Millimeter. */
+    if (isNegative) millimeters = -millimeters;
+    paperMillimeters = millimeters / scaleDenominator;
+    remainderMm = millimeters % scaleDenominator;
+    paperMillimeters = paperMillimeters * POINTS_PER_MM_FIXED + (remainderMm * POINTS_PER_MM_FIXED + scaleDenominator / 2) / scaleDenominator;
+    return isNegative ? -paperMillimeters : paperMillimeters;
 }
 
-/* Umkehrung: Punkte auf dem Blatt -> Millimeter in Wirklichkeit */
+/* Umkehrung zu PointsFromMm: Punkte auf dem Blatt (16.16) werden zu
+ * wirklichen Millimetern. PARAMETER: pointsFixed Blattlaenge mit
+ * Vorzeichen in den unteren 32 Bit. RUECKGABE: Millimeter, gerundet.
+ * Wie oben werden ganzer Teil und Rest getrennt gerechnet; der
+ * Zuschlag POINTS_PER_MM_FIXED/2 rundet den Restanteil. */
 static sdword
-MmFromPt(WWFixedAsDWord pt)
+MmFromPoints(WWFixedAsDWord pointsFixed)
 {
-    sdword s = gScale, p = (sdword) pt, q, r;
-    Boolean neg = p < 0;
+    sdword scaleDenominator = activeScale, signedPointsFixed = (sdword) pointsFixed, resultMillimeters, remainderPoints;
+    Boolean isNegative = signedPointsFixed < 0;
 
-    if (neg) p = -p;
-    q = p / PT_PER_MM;
-    r = p % PT_PER_MM;
-    q = q * s + (r * s + PT_PER_MM / 2) / PT_PER_MM;
-    return neg ? -q : q;
+    if (isNegative) signedPointsFixed = -signedPointsFixed;
+    resultMillimeters = signedPointsFixed / POINTS_PER_MM_FIXED;
+    remainderPoints = signedPointsFixed % POINTS_PER_MM_FIXED;
+    resultMillimeters = resultMillimeters * scaleDenominator + (remainderPoints * scaleDenominator + POINTS_PER_MM_FIXED / 2) / POINTS_PER_MM_FIXED;
+    return isNegative ? -resultMillimeters : resultMillimeters;
 }
 
-/* auf ein Vielfaches des Fangrasters runden (mm) */
+/* Auf ein Vielfaches des Fangrasters runden (mm). Eingabe und Rueckgabe
+ * sind wirkliche Millimeter. Ein halbes Raster als Zuschlag rundet auf
+ * das naechste Vielfache; negative Werte werden gespiegelt, damit -3
+ * und +3 gleich weit vom Nullpunkt einrasten. Setzt snapGridMm > 0
+ * voraus (sonst Division durch null); das stellen die Aufrufer sicher. */
 static sdword
-SnapMm(sdword mm)
+SnapToGridMm(sdword millimeters)
 {
-    sdword s = snapMm;
+    sdword gridStepMm = snapGridMm;
 
-    if (mm < 0) return -(((-mm + s / 2) / s) * s);
-    return ((mm + s / 2) / s) * s;
+    if (millimeters < 0) return -(((-millimeters + gridStepMm / 2) / gridStepMm) * gridStepMm);
+    return ((millimeters + gridStepMm / 2) / gridStepMm) * gridStepMm;
 }
 
-/* Betrag. WWFixedAsDWord ist ohne Vorzeichen, die Werte darin haben aber
- * eins; darum stehen ueberall die Umwandlungen nach (sdword). */
+/* Betrag einer 16.16-Zahl. WWFixedAsDWord ist ohne Vorzeichen, die
+ * Werte darin haben aber eins; darum stehen ueberall die Umwandlungen
+ * nach (sdword). PARAMETER/RUECKGABE: Blattlaenge in Punkten (16.16). */
 static WWFixedAsDWord
-AbsW(WWFixedAsDWord v)
+AbsoluteFixed(WWFixedAsDWord fixedValue)
 {
-    return ((sdword) v < 0) ? -(sdword) v : v;
+    return ((sdword) fixedValue < 0) ? -(sdword) fixedValue : fixedValue;
 }
 
 /***********************************************************************
- *              Hypot
+ *              VectorLength
  ***********************************************************************
  * ZWECK:       Laenge des Vektors (dx, dy).
  * VORGEHEN:    Quadrate wuerden 16.16 sprengen. Deshalb: groessere Seite
@@ -80,159 +100,195 @@ AbsW(WWFixedAsDWord v)
  *              Darum erst mal 4096 nehmen und die Wurzel durch 64 teilen.
  ***********************************************************************/
 static WWFixedAsDWord
-Hypot(WWFixedAsDWord dx, WWFixedAsDWord dy)
+VectorLength(WWFixedAsDWord deltaX, WWFixedAsDWord deltaY)
 {
-    WWFixedAsDWord a = AbsW(dx), b = AbsW(dy), t;
+    WWFixedAsDWord longerSide = AbsoluteFixed(deltaX), shorterSide = AbsoluteFixed(deltaY), ratioFixed;
 
-    if (a < b) { t = a; a = b; b = t; }
-    if (b == 0) return a;
-    t = GrUDivWWFixed(b, a);
-    t = MakeWWFixed(1) + GrMulWWFixed(t, t);            /* 1 bis 2 */
-    return GrMulWWFixed(a, GrSqrRootWWFixed(t << 12) >> 6);
+    if (longerSide < shorterSide) { ratioFixed = longerSide; longerSide = shorterSide; shorterSide = ratioFixed; }
+    if (shorterSide == 0) return longerSide;
+    /* ratioFixed dient hier zuerst als Tauschplatz fuer laengere und
+     * kuerzere Seite, danach als Verhaeltnis kuerzer/laenger (0 bis 1).
+     * Die Laenge ist laenger * Wurzel(1 + Verhaeltnis^2); so bleibt
+     * jede Zwischenzahl klein und kein Quadrat sprengt 16.16. */
+    ratioFixed = GrUDivWWFixed(shorterSide, longerSide);
+    ratioFixed = MakeWWFixed(1) + GrMulWWFixed(ratioFixed, ratioFixed);            /* 1 bis 2 */
+    /* << 12 heisst mal 4096, >> 6 teilt die Wurzel durch 64, und
+     * 64 ist die Wurzel aus 4096: der Wert bleibt gleich, liegt aber
+     * ueber der Schwelle, ab der GrSqrRootWWFixed genau rechnet. */
+    return GrMulWWFixed(longerSide, GrSqrRootWWFixed(ratioFixed << 12) >> 6);
 }
 
-/* Skalarprodukt. Hat b die Laenge 1, ist es die Laenge des Schattens von
- * a auf b - so werden Lage und Abstand an Waenden gemessen. */
+/* Skalarprodukt zweier Vektoren (16.16). Hat secondVector die Laenge 1,
+ * ist das Ergebnis die Laenge des Schattens von firstVector auf ihn,
+ * mit Vorzeichen fuer die Seite - so werden Lage laengs einer Wand und
+ * Abstand quer dazu gemessen (siehe FindNearestWall in gtool.goh). */
 static WWFixedAsDWord
-Dot(FPt *a, FPt *b)
+DotProduct(FixedPoint *firstVector, FixedPoint *secondVector)
 {
-    return GrMulWWFixed(a->x, b->x) + GrMulWWFixed(a->y, b->y);
+    return GrMulWWFixed(firstVector->x, secondVector->x) + GrMulWWFixed(firstVector->y, secondVector->y);
 }
 
-/* Punkt r = a + t * u: von a aus die Strecke t in Richtung u gehen */
+/* Punkt = startPoint + distanceAlong * direction: von startPoint aus
+ * die Strecke distanceAlong (Punkte, 16.16) in Richtung direction
+ * gehen. direction hat ueblicherweise die Laenge 1; das Ergebnis
+ * landet in resultPoint, die Eingaben bleiben unveraendert. */
 static void
-Along(FPt *r, FPt *a, FPt *u, WWFixedAsDWord t)
+PointAlong(FixedPoint *resultPoint, FixedPoint *startPoint, FixedPoint *direction, WWFixedAsDWord distanceAlong)
 {
-    r->x = a->x + GrMulWWFixed(u->x, t);
-    r->y = a->y + GrMulWWFixed(u->y, t);
+    resultPoint->x = startPoint->x + GrMulWWFixed(direction->x, distanceAlong);
+    resultPoint->y = startPoint->y + GrMulWWFixed(direction->y, distanceAlong);
 }
 
 /***********************************************************************
  *              Zahlen als Text
  ***********************************************************************
- * Alle Funktionen haengen an p an und geben das neue Ende zurueck, so
+ * Alle Funktionen haengen an textEnd an und geben das neue Ende zurueck, so
  * lassen sie sich aneinanderreihen.
  ***********************************************************************/
-/* Text anhaengen */
+/* Nullterminierten Text an textEnd anhaengen. RUECKGABE: neues Ende
+ * (zeigt auf die abschliessende Null), damit Aufrufe sich reihen
+ * lassen. Der Zielpuffer muss gross genug sein; geprueft wird das
+ * hier nicht. */
 static char *
-PutS(char *p, const char *s)
+AppendText(char *textEnd, const char *textStart)
 {
-    while (*s) *p++ = *s++;
-    *p = 0;
-    return p;
+    while (*textStart) *textEnd++ = *textStart++;
+    *textEnd = 0;
+    return textEnd;
 }
 
-/* ganze Zahl mit mindestens minDigits Stellen (vorn Nullen). Die Ziffern
- * entstehen von hinten, darum der Zwischenspeicher. */
+/* Ganze Zahl ohne Vorzeichen anhaengen, mit mindestens minDigits
+ * Stellen (vorn Nullen). Die Ziffern entstehen von hinten (Rest durch
+ * 10), darum der Zwischenspeicher; 12 Byte reichen fuer jede 32-Bit-
+ * Zahl (hoechstens 10 Ziffern). RUECKGABE: neues Textende. */
 static char *
-PutN(char *p, dword v, word minDigits)
+AppendNumber(char *textEnd, dword value, word minDigits)
 {
-    char  buf[12];
-    word  n = 0;
+    char  textBuffer[12];
+    word  digitCount = 0;
 
     do {
-        buf[n++] = '0' + (char) (v % 10);
-        v /= 10;
-    } while (v || n < minDigits);
-    while (n) *p++ = buf[--n];
-    *p = 0;
-    return p;
+        textBuffer[digitCount++] = '0' + (char) (value % 10);
+        value /= 10;
+    } while (value || digitCount < minDigits);
+    while (digitCount) *textEnd++ = textBuffer[--digitCount];
+    *textEnd = 0;
+    return textEnd;
 }
 
-/* Zentimeter, mit einer Stelle nur, wenn noetig: 600 mm -> "60",
- * 85 -> "8,5" */
+/* Millimeter als Zentimeter anhaengen, mit einer Nachkommastelle nur,
+ * wenn noetig: 600 mm -> "60", 85 -> "8,5". Das Vorzeichen wird vor
+ * dem Betrag geschrieben. RUECKGABE: neues Textende. */
 static char *
-PutCm(char *p, sdword mm)
+AppendCentimeters(char *textEnd, sdword millimeters)
 {
-    if (mm < 0) { *p++ = '-'; mm = -mm; }
-    p = PutN(p, mm / 10, 1);
-    if (mm % 10) {
-        *p++ = ',';
-        p = PutN(p, mm % 10, 1);
+    if (millimeters < 0) { *textEnd++ = '-'; millimeters = -millimeters; }
+    textEnd = AppendNumber(textEnd, millimeters / 10, 1);
+    if (millimeters % 10) {
+        *textEnd++ = ',';
+        textEnd = AppendNumber(textEnd, millimeters % 10, 1);
     }
-    return p;
+    return textEnd;
 }
 
-/* Feld n einer mit | getrennten Textliste anhaengen */
+/* Feld fieldIndex (ab 0) einer mit | getrennten Textliste anhaengen.
+ * Die Liste ist ein GEOS-Textobjekt: erst sperren (MemLock), dann
+ * fieldIndex Trennstriche ueberspringen, bis zum naechsten Strich
+ * oder Listenende kopieren und wieder freigeben. Ein zu grosser
+ * Index haengt nichts an. RUECKGABE: neues Textende. */
 static char *
-PutField(char *p, optr list, word n)
+AppendListField(char *textEnd, optr listObject, word fieldIndex)
 {
-    char *s;
+    char *textStart;
 
-    MemLock(OptrToHandle(list));
-    s = LMemDeref(list);
-    while (n && *s) if (*s++ == '|') n--;
-    while (*s && *s != '|') *p++ = *s++;
-    *p = 0;
-    MemUnlock(OptrToHandle(list));
-    return p;
+    MemLock(OptrToHandle(listObject));
+    textStart = LMemDeref(listObject);
+    while (fieldIndex && *textStart) if (*textStart++ == '|') fieldIndex--;
+    while (*textStart && *textStart != '|') *textEnd++ = *textStart++;
+    *textEnd = 0;
+    MemUnlock(OptrToHandle(listObject));
+    return textEnd;
 }
 
 /***********************************************************************
- *              PutF
+ *              AppendFormattedField
  ***********************************************************************
  * ZWECK:       Feld einer Textliste anhaengen und Zahlen einsetzen.
- * PARAMETER:   p      Ende des bisherigen Textes
- *              list   Textliste, Felder durch | getrennt
- *              n      Nummer des Felds
- *              a,b,c  Werte fuer die Platzhalter
- * PLATZHALTER: %1 %2 %3  Zahl            (a, b, c)
+ * PARAMETER:   textEnd    Ende des bisherigen Textes
+ *              listObject Textliste, Felder durch | getrennt
+ *              fieldIndex Nummer des Felds (ab 0)
+ *              firstValue, secondValue, thirdValue  Platzhalterwerte
+ * PLATZHALTER: %1 %2 %3  Zahl (firstValue, secondValue, thirdValue)
  *              ~1 ~2 ~3  Millimeter, als Zentimeter geschrieben
  *              ^         neuer Absatz im Bastelheft (siehe gtext.goh)
  ***********************************************************************/
 static char *
-PutF(char *p, optr list, word n, sdword a, sdword b, sdword c)
+AppendFormattedField(char *textEnd, optr listObject, word fieldIndex, sdword firstValue, sdword secondValue, sdword thirdValue)
 {
-    char *s, k;
-    sdword v;
+    char *textStart, nextChar;
+    sdword placeholderValue;
 
-    MemLock(OptrToHandle(list));
-    s = LMemDeref(list);
-    while (n && *s) if (*s++ == '|') n--;
-    for (; *s && *s != '|'; s++) {
-        k = s[1];
-        if ((*s == '%' || *s == '~') && k >= '1' && k <= '3') {
-            v = (k == '1') ? a : (k == '2') ? b : c;
-            p = (*s == '~') ? PutCm(p, v) : PutN(p, (v < 0) ? 0 : v, 1);
-            s++;
-        } else if (*s == '^') {
-            *p++ = '\r';
-            *p++ = '>';
+    MemLock(OptrToHandle(listObject));
+    textStart = LMemDeref(listObject);
+    while (fieldIndex && *textStart) if (*textStart++ == '|') fieldIndex--;
+    for (; *textStart && *textStart != '|'; textStart++) {
+        nextChar = textStart[1];
+        /* Schritt je Zeichen: Platzhalter %1..%3 als Zahl und ~1..~3
+         * als Zentimeter einsetzen (negative Zahlen werden bei % zu 0,
+         * damit kein Minus in Massen auftaucht), ^ wird zu Absatz,
+         * alles andere wird woertlich kopiert. */
+        if ((*textStart == '%' || *textStart == '~') && nextChar >= '1' && nextChar <= '3') {
+            placeholderValue = (nextChar == '1') ? firstValue : (nextChar == '2') ? secondValue : thirdValue;
+            textEnd = (*textStart == '~') ? AppendCentimeters(textEnd, placeholderValue) : AppendNumber(textEnd, (placeholderValue < 0) ? 0 : placeholderValue, 1);
+            textStart++;
+        } else if (*textStart == '^') {
+            *textEnd++ = '\r';
+            *textEnd++ = '>';
         } else {
-            *p++ = *s;
+            *textEnd++ = *textStart;
         }
     }
-    *p = 0;
-    MemUnlock(OptrToHandle(list));
-    return p;
+    *textEnd = 0;
+    MemUnlock(OptrToHandle(listObject));
+    return textEnd;
 }
 
-/* Millimeter mal Richtung (16.16, Betrag hoechstens 1), gerundet */
+/* Millimeter mal eine Richtungskomponente (16.16, Betrag hoechstens
+ * 1), gerundet. Die Komponente wird erst um 2 Bit gekuerzt (14 statt
+ * 16 Bruchteile), damit das Produkt in 32 Bit bleibt; +8192 ist die
+ * halbe Teilung 16384 und rundet, >> 14 teilt durch 16384. */
 static sdword
-MulDir(sdword mm, WWFixedAsDWord dir)
+MultiplyByDirection(sdword millimeters, WWFixedAsDWord directionComponent)
 {
-    return (mm * ((sdword) dir >> 2) + 8192) >> 14;
+    return (millimeters * ((sdword) directionComponent >> 2) + 8192) >> 14;
 }
 
+/* Betrag in Millimetern (Gegenstueck zu AbsoluteFixed fuer Blatt-
+ * masse). PARAMETER/RUECKGABE: wirkliche Millimeter. */
 static sdword
-AbsL(sdword v)
+AbsoluteMm(sdword millimeters)
 {
-    return (v < 0) ? -v : v;
+    return (millimeters < 0) ? -millimeters : millimeters;
 }
 
-/* ganzzahlige Wurzel */
+/* Ganzzahlige Wurzel aus remainingValue, abgerundet (Ergebnis in
+ * Millimetern, wenn die Eingabe mm zum Quadrat ist). Verfahren:
+ * bitweise von der groessten Viererpotenz 0x40000000 abwaerts je eine
+ * Stelle des Ergebnisses entscheiden; bitValue laeuft dabei in
+ * Viererschritten (>> 2), rootValue waechst zur Wurzel. So kommt das
+ * Programm ohne Gleitkomma aus. */
 static sdword
-RootL(dword v)
+IntegerRootMm(dword remainingValue)
 {
-    dword r = 0, b = 0x40000000;
+    dword rootValue = 0, bitValue = 0x40000000;
 
-    while (b > v) b >>= 2;
-    while (b) {
-        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; }
-        else r >>= 1;
-        b >>= 2;
+    while (bitValue > remainingValue) bitValue >>= 2;
+    while (bitValue) {
+        if (remainingValue >= rootValue + bitValue) { remainingValue -= rootValue + bitValue; rootValue = (rootValue >> 1) + bitValue; }
+        else rootValue >>= 1;
+        bitValue >>= 2;
     }
-    return (sdword) r;
+    return (sdword) rootValue;
 }
 
 #pragma code_seg()

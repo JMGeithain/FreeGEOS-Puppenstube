@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gplan.goh  -  Oberflaeche des eigenen Teils:
  *                           Menue und Leiste "Puppenstube", Dialoge, Texte
  *
@@ -15,19 +15,19 @@
  *              Texte, die das Programm selbst schreibt (ResEdit)
  *
  *  Listen sind durch | getrennt. %1 %2 %3 und ~1 ~2 ~3 sind Platzhalter
- *  fuer Zahlen, siehe PutF() in gmath.goh.
+ *  fuer Zahlen, siehe AppendFormattedField() in gmath.goh.
  ***********************************************************************/
 /* Alle Texte, die das Programm selbst in die Statuszeile, in Listen
  * oder Meldungen schreibt, stehen als Daten in diesem Block - so
  * lassen sie sich mit ResEdit uebersetzen, ohne den Code anzufassen.
  * Listen sind durch | getrennt; die Reihenfolge der Eintraege ist
- * die Nummer, mit der der Code sie anspricht (PutField in gcmd.goh
+ * die Nummer, mit der der Code sie anspricht (AppendListField in gcmd.goh
  * holt den n-ten Eintrag). Wer einen Eintrag einfuegt, verschiebt
  * alle folgenden Nummern und muss die Tabellen im Code mitziehen.
  * Umlaute stehen als Oktalzahlen (\237 = ue), weil der Quelltext
  * reines ASCII ist; auf dem Blatt erscheinen sie im GEOS-Zeichensatz.
  * Zimmernamen folgen GTRoomName, die Statuszeilen-Texte den Werkzeug-
- * nummern T_NONE bis T_LAMP; die Oeffnungsarten sind die DK_...-
+ * nummern TOOL_NONE bis TOOL_LAMP; die Oeffnungsarten sind die DOOR_...-
  * Nummern aus der Hauptdatei. */
 @start StringsUI, data;
 
@@ -36,7 +36,7 @@
                          "Bad|Flur|Arbeitszimmer|Dachboden|Laden|Werkstatt|"
                          "Keller|Stall";
 
-/* Statuszeile: Erklaerung je Werkzeug (T_NONE ... T_LAMP) */
+/* Statuszeile: Erklaerung je Werkzeug (TOOL_NONE ... TOOL_LAMP) */
 @chunk char StrHints[] =
     "GeoDraw-Werkzeug aktiv. Zum Bauen ein Werkzeug der Leiste Puppenstube w\212hlen.|"
     "Brett: von Anfang bis Ende ziehen (Ma\247e gelten f\237r die Brettmitte). Esc = fertig.|"
@@ -48,12 +48,19 @@
     "Zimmername: in ein geschlossenes Zimmer klicken.|"
     "Elektrik: Lampen in die Zimmer, die Stromquelle neben das Haus setzen, dann Verdrahten.";
 
+/* StrWords: Satzstuecke der laufenden Anzeige beim Ziehen.
+ * ~1 und ~2 sind die Masse als Text, %3 eine Zahl; die
+ * Reihenfolge der Stuecke gehoert zum Code, der sie zusammensetzt. */
 /* Statuszeile: Texte fuer die laufende Anzeige */
 @chunk char StrWords[] = "L\212nge |  Winkel |innen ~1 x ~2 cm, im Vorbild %3 cm hoch|"
                          ", Ausschnitt ~1 x ~2 cm| ~1 x ~2 cm";
 /* Arten der Oeffnungen (DK_...) */
 @chunk char StrOpen[]  = "Durchgang|T\237r|Fenster|Treppen\232ffnung";
 
+/* Meldungen an den Benutzer, je eine je Lage. Sie werden als
+ * Hinweis gezeigt und aendern nichts am Plan. StrRescale ist die
+ * Frage beim Massstabwechsel (gcmd.goh); \r ist ein Zeilenumbruch
+ * im Fragetext. */
 @chunk char StrNoWall[]  = "Hier passt keine \205ffnung hin. Durchg\212nge brauchen eine Wand oder "
                          "einen Boden, Fenster eine Wand oder Dachschr\212ge. Das Brett muss "
                          "l\212nger sein als die \205ffnung.";
@@ -85,6 +92,8 @@
 @chunk char UndoHouse[]   = "Haus";
 @chunk char UndoWire[]    = "Verdrahten";
 
+/* Diese kurzen Texte haengen als ATTR_GEN_FOCUS_HELP an den
+ * Werkzeugknoepfen weiter unten. */
 /* Hinweise, wenn die Maus auf einem Werkzeug steht */
 @chunk char HelpWall[]   = "Brett ziehen";
 @chunk char HelpRoom[]   = "Zimmer aufziehen";
@@ -95,6 +104,8 @@
 @chunk char HelpArea[]   = "Zimmer benennen und messen";
 @chunk char HelpLamp[]   = "Lampe, Schalter oder Stromquelle einsetzen";
 
+/* GN... ist der Gruppenname, GF... der Name eines Teils darin;
+ * gctrl.goh verbindet sie mit den Knoepfen. */
 /* Namen fuer "Werkzeugleisten einrichten": Gruppen und ihre Teile */
 @chunk char GNWall[]   = "Puppenstube: Brett";
 @chunk char GNRoom[]   = "Puppenstube: Zimmer";
@@ -129,6 +140,10 @@
  ***********************************************************************/
 @start PlanUI;
 
+/* Reihenfolge der Gruppen in der Leiste: Brett, Zimmer,
+ * Zimmername, Durchgang, Fenster, Moebel, Elektrik, Mass,
+ * Auswertung. HINT_ALLOW_CHILDREN_TO_WRAP laesst Gruppen bei
+ * schmalem Fenster umbrechen statt abzuschneiden. */
 @object GenInteractionClass GPPlanBar = {
     GI_comp = @GPWallTools, @GPRoomTools, @GPAreaTools, @GPDoorTools, @GPWindowTools,
               @GPSymbolTools, @GPLampTools, @GPDimTools, @GPActionTools;
@@ -174,20 +189,23 @@
     HINT_SAME_ORIENTATION_AS_PARENT; HINT_MINIMIZE_CHILD_SPACING;
 }
 
+/* Jede Steuerung kennt nur ihre Werkzeugnummer (GPCI_tool);
+ * alles Weitere steht in gctrl.goh. GPControls haelt sie
+ * zusammen, damit sie im Hauptfenster angemeldet sind. */
 /* die Steuerungen selbst; sie haben nur Werkzeuge, kein Menue */
 @object GenInteractionClass GPControls = {
     GI_comp = @GPWallControl, @GPRoomControl, @GPAreaControl, @GPDoorControl,
               @GPWindowControl, @GPSymbolControl, @GPLampControl, @GPDimControl, @GPActionControl;
 }
-@object GPlanControlClass GPWallControl = { GPCI_tool = T_WALL; }
-@object GPlanControlClass GPRoomControl = { GPCI_tool = T_ROOM; }
-@object GPlanControlClass GPAreaControl = { GPCI_tool = T_AREA; }
-@object GPlanControlClass GPDoorControl = { GPCI_tool = T_DOOR; }
-@object GPlanControlClass GPWindowControl = { GPCI_tool = T_WINDOW; }
-@object GPlanControlClass GPSymbolControl = { GPCI_tool = T_SYMBOL; }
-@object GPlanControlClass GPLampControl = { GPCI_tool = T_LAMP; }
-@object GPlanControlClass GPDimControl = { GPCI_tool = T_DIM; }
-@object GPlanControlClass GPActionControl = { GPCI_tool = T_ACTION; }
+@object GPlanControlClass GPWallControl = { GPCI_tool = TOOL_WALL; }
+@object GPlanControlClass GPRoomControl = { GPCI_tool = TOOL_ROOM; }
+@object GPlanControlClass GPAreaControl = { GPCI_tool = TOOL_AREA; }
+@object GPlanControlClass GPDoorControl = { GPCI_tool = TOOL_DOOR; }
+@object GPlanControlClass GPWindowControl = { GPCI_tool = TOOL_WINDOW; }
+@object GPlanControlClass GPSymbolControl = { GPCI_tool = TOOL_SYMBOL; }
+@object GPlanControlClass GPLampControl = { GPCI_tool = TOOL_LAMP; }
+@object GPlanControlClass GPDimControl = { GPCI_tool = TOOL_DIMENSION; }
+@object GPlanControlClass GPActionControl = { GPCI_tool = TOOL_ACTION; }
 
 @end PlanUI;
 
@@ -201,6 +219,16 @@
  * Fenster gezeigt; GEOS verdoppelt seine Objekte fuer jede Leiste,
  * in der die Gruppe liegt. Zustand darf hier keiner stehen - der
  * augenblickliche Stand kommt beim Verdoppeln aus den Variablen. */
+/* Muster jeder Werkzeug-Vorlage unten: Der Bildknopf ist eine
+ * Auswahl mit einem Eintrag, dessen GII_identifier die
+ * Werkzeugnummer ist; GIGBT_EXCLUSIVE_NONE erlaubt Abwaehlen.
+ * Die Nachricht MSG_GP_SET_TOOL geht an den Prozess. Eine Liste
+ * daneben schickt ihre Auswahl ebenso an den Prozess, und ihre
+ * GII_identifier sind die wirklichen Werte (Millimeter,
+ * Zentimeter oder Nummer in einer Tabelle). GIGI_selection ist
+ * nur die Vorgabe der Vorlage; den wirklichen Stand stellt
+ * gctrl.goh beim Verdoppeln ein. ~GS_USABLE: Die Vorlage selbst
+ * wird nie gezeigt, nur ihre Kopien in den Leisten. */
 @start WallToolUI, notDetachable;
 @object GenItemGroupClass GTWallTool = {
     GI_states = @default & ~GS_USABLE;
@@ -212,9 +240,10 @@
 }
 @object GenItemClass GTWallItem = {
     GI_visMoniker = list { @GToolWallMoniker };
-    GII_identifier = T_WALL;
+    GII_identifier = TOOL_WALL;
     ATTR_GEN_FOCUS_HELP = @HelpWall;
 }
+/* Brettdicke: Auswahl-Nummer gleich Dicke in mm, Vorgabe 6 mm */
 @object GenItemGroupClass GTWallThick = {
     GI_states = @default & ~GS_USABLE;
     GI_comp = @GPW0, @GPW1, @GPW2, @GPW3, @GPW4, @GPW5, @GPW6,
@@ -235,6 +264,10 @@
 @object GenItemClass GPW7 = { GI_visMoniker = "12 mm"; GII_identifier = 12; }
 @end WallToolUI;
 
+/* Zimmername: Die Nummern sind die Plaetze in StrRooms oben.
+ * StrRooms beginnt mit einem leeren Eintrag (Nummer 0 = ohne
+ * Namen); darum steht "(ohne Namen)" hier zuletzt, traegt aber
+ * die Nummer 0. Vorgabe ist Nummer 1 (Wohnzimmer). */
 @start RoomToolUI, notDetachable;
 @object GenItemGroupClass GTRoomTool = {
     GI_states = @default & ~GS_USABLE;
@@ -246,7 +279,7 @@
 }
 @object GenItemClass GTRoomItem = {
     GI_visMoniker = list { @GToolRoomMoniker };
-    GII_identifier = T_ROOM;
+    GII_identifier = TOOL_ROOM;
     ATTR_GEN_FOCUS_HELP = @HelpRoom;
 }
 @object GenItemGroupClass GTRoomName = {
@@ -275,6 +308,8 @@
 @object GenItemClass GPN13 = { GI_visMoniker = "(ohne Namen)"; GII_identifier = 0; }
 @end RoomToolUI;
 
+/* Zimmername-Werkzeug: nur der Knopf, keine Liste; der Name
+ * kommt aus der Zimmer-Gruppe daneben. */
 @start AreaToolUI, notDetachable;
 @object GenItemGroupClass GTAreaTool = {
     GI_states = @default & ~GS_USABLE;
@@ -286,11 +321,14 @@
 }
 @object GenItemClass GTAreaItem = {
     GI_visMoniker = list { @GToolAreaMoniker };
-    GII_identifier = T_AREA;
+    GII_identifier = TOOL_AREA;
     ATTR_GEN_FOCUS_HELP = @HelpArea;
 }
 @end AreaToolUI;
 
+/* Durchgang: Art nur Durchgang oder Tuer; Fenster und
+ * Treppenoeffnung entstehen mit dem Fenster- bzw. diesem
+ * Werkzeug auf einem Boden (siehe Statuszeile StrHints). */
 @start DoorToolUI, notDetachable;
 @object GenItemGroupClass GTDoorTool = {
     GI_states = @default & ~GS_USABLE;
@@ -302,20 +340,20 @@
 }
 @object GenItemClass GTDoorItem = {
     GI_visMoniker = list { @GToolDoorMoniker };
-    GII_identifier = T_DOOR;
+    GII_identifier = TOOL_DOOR;
     ATTR_GEN_FOCUS_HELP = @HelpDoor;
 }
 @object GenItemGroupClass GTDoorKind = {
     GI_states = @default & ~GS_USABLE;
     GI_comp = @GPDK0, @GPDK1;
-    GIGI_selection = DK_OPEN;
+    GIGI_selection = DOOR_OPEN;
     GIGI_destination = process;
     GIGI_applyMsg = MSG_GP_SET_DOOR_KIND;
     HINT_ITEM_GROUP_MINIMIZE_SIZE;
     HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
 }
-@object GenItemClass GPDK0 = { GI_visMoniker = "Durchgang"; GII_identifier = DK_OPEN; }
-@object GenItemClass GPDK1 = { GI_visMoniker = "T\237r"; GII_identifier = DK_DOOR; }
+@object GenItemClass GPDK0 = { GI_visMoniker = "Durchgang"; GII_identifier = DOOR_OPEN; }
+@object GenItemClass GPDK1 = { GI_visMoniker = "T\237r"; GII_identifier = DOOR_DOOR; }
 /* Breite des Vorbilds; am Modell wird sie verkleinert */
 @object GenItemGroupClass GTDoorWidth = {
     GI_states = @default & ~GS_USABLE;
@@ -334,8 +372,11 @@
 @object GenItemClass GPD5 = { GI_visMoniker = "120 cm breit"; GII_identifier = 120; }
 @object GenItemClass GPD6 = { GI_visMoniker = "150 cm breit"; GII_identifier = 150; }
 @end DoorToolUI;
-/* Groesse des Vorbilds; Reihenfolge wie winCm[] in gtool.goh */
+/* Groesse des Vorbilds; Reihenfolge wie windowSizesCm[] in gtool.goh */
 
+/* Fenster: Die Auswahl-Nummer ist der Platz in der
+ * Groessen-Tabelle windowSizesCm[] (gtool.goh), nicht die
+ * Groesse selbst; Vorgabe Nummer 2 (80 x 100 cm). */
 @start WindowToolUI, notDetachable;
 @object GenItemGroupClass GTWindowTool = {
     GI_states = @default & ~GS_USABLE;
@@ -347,7 +388,7 @@
 }
 @object GenItemClass GTWindowItem = {
     GI_visMoniker = list { @GToolWindowMoniker };
-    GII_identifier = T_WINDOW;
+    GII_identifier = TOOL_WINDOW;
     ATTR_GEN_FOCUS_HELP = @HelpWindow;
 }
 @object GenItemGroupClass GTWindowSize = {
@@ -367,6 +408,9 @@
 @object GenItemClass GPF5 = { GI_visMoniker = "160 x 120 cm"; GII_identifier = 5; }
 @end WindowToolUI;
 
+/* Moebel: Knopf fuer das Werkzeug und daneben ein gewoehnlicher
+ * Knopf "Moebel...", der das Katalogfenster oeffnet
+ * (MSG_GP_OPEN_SYM an den Prozess). */
 @start SymbolToolUI, notDetachable;
 @object GenItemGroupClass GTSymbolTool = {
     GI_states = @default & ~GS_USABLE;
@@ -378,7 +422,7 @@
 }
 @object GenItemClass GTSymbolItem = {
     GI_visMoniker = list { @GToolSymbolMoniker };
-    GII_identifier = T_SYMBOL;
+    GII_identifier = TOOL_SYMBOL;
     ATTR_GEN_FOCUS_HELP = @HelpSymbol;
 }
 @object GenTriggerClass GTSymbolButton = {
@@ -389,7 +433,11 @@
 }
 @end SymbolToolUI;
 
-/* Die Nummern sind die Plaetze in syms[] (gsym.goh) */
+/* Die Nummern sind die Plaetze in catalogPieces[] (gsym.goh) */
+/* Elektrik: Liste der Lampen, Schalter und Stromquellen;
+ * Auswahl-Nummern sind Plaetze in catalogPieces[] (58 bis 71),
+ * Vorgabe 58 (Deckenlampe). "Verdrahten" ist ein eigener Knopf
+ * mit MSG_GP_WIRE an den Prozess. */
 @start LampToolUI, notDetachable;
 @object GenItemGroupClass GTLampTool = {
     GI_states = @default & ~GS_USABLE;
@@ -401,7 +449,7 @@
 }
 @object GenItemClass GTLampItem = {
     GI_visMoniker = list { @GToolLampMoniker };
-    GII_identifier = T_LAMP;
+    GII_identifier = TOOL_LAMP;
     ATTR_GEN_FOCUS_HELP = @HelpLamp;
 }
 @object GenItemGroupClass GTLampList = {
@@ -436,6 +484,7 @@
 }
 @end LampToolUI;
 
+/* Mass: nur der Knopf; gemessen wird durch Ziehen im Blatt. */
 @start DimToolUI, notDetachable;
 @object GenItemGroupClass GTDimTool = {
     GI_states = @default & ~GS_USABLE;
@@ -447,12 +496,16 @@
 }
 @object GenItemClass GTDimItem = {
     GI_visMoniker = list { @GToolDimMoniker };
-    GII_identifier = T_DIM;
+    GII_identifier = TOOL_DIMENSION;
     ATTR_GEN_FOCUS_HELP = @HelpDim;
 }
 @end DimToolUI;
 
 /* Auswertung: gewoehnliche Knoepfe, kein Werkzeug */
+/* Auswertung: vier Knoepfe ohne Werkzeug; jeder schickt seine
+ * Nachricht an den Prozess, der erst rechnet und dann das
+ * Fenster oeffnet. Die Punkte im Namen heissen: Es folgt ein
+ * Fenster. */
 @start ActionToolUI, notDetachable;
 @object GenTriggerClass GTAction3D = {
     GI_states = @default & ~GS_USABLE;
@@ -490,8 +543,8 @@
 }
 /* Die Statuszeile ist ein einziges Textobjekt (GenGlyphClass), dessen
  * Inhalt der Prozess laufend austauscht: Erklaerung des Werkzeugs im
- * Ruhezustand, Masse und Hinweise waehrend eines Zugs (StatusHint und
- * StatusPreset in gcmd.goh bzw. gtool.goh). Das Leerzeichen als
+ * Ruhezustand, Masse und Hinweise waehrend eines Zugs (SetStatusText in gcmd.goh bzw.
+ * ShowDragPreview in gtool.goh). Das Leerzeichen als
  * Anfangstext haelt die Zeile auf ihrer Hoehe, damit das Fenster beim
  * ersten Text nicht springt. */
 @object GenGlyphClass GPStatus = {
@@ -523,7 +576,7 @@
 /* Die Werkzeugliste des Menues: GIGBT_EXCLUSIVE_NONE heisst, man darf
  * die Wahl auch wieder abwaehlen - dann ist kein eigenes Werkzeug
  * aktiv und der GeoDraw-Zeiger gilt. Entscheidend ist nicht die
- * Reihenfolge der Eintraege, sondern ihr GII_identifier (T_... aus
+ * Reihenfolge der Eintraege, sondern ihr GII_identifier (TOOL_... aus
  * der Hauptdatei): Er wird als Auswahl an den Prozess geschickt
  * (MSG_GP_SET_TOOL) und sagt gtool.goh, was die Maus als naechstes
  * tut. Dieselben Werkzeuge stehen als Knoepfe in der Leiste; beide
@@ -534,15 +587,19 @@
     GIGI_destination = process;
     GIGI_applyMsg = MSG_GP_SET_TOOL;
 }
-@object GenItemClass GPM0 = { GI_visMoniker = 'B', "Brett"; GII_identifier = T_WALL; }
-@object GenItemClass GPM1 = { GI_visMoniker = 'Z', "Zimmer"; GII_identifier = T_ROOM; }
-@object GenItemClass GPM2 = { GI_visMoniker = 'n', "Zimmername"; GII_identifier = T_AREA; }
-@object GenItemClass GPM3 = { GI_visMoniker = 'D', "Durchgang"; GII_identifier = T_DOOR; }
-@object GenItemClass GPM4 = { GI_visMoniker = 'F', "Fenster"; GII_identifier = T_WINDOW; }
-@object GenItemClass GPM5 = { GI_visMoniker = 'M', "M\232bel"; GII_identifier = T_SYMBOL; }
-@object GenItemClass GPM6 = { GI_visMoniker = 'E', "Elektrik"; GII_identifier = T_LAMP; }
-@object GenItemClass GPM7 = { GI_visMoniker = 'a', "Ma\247"; GII_identifier = T_DIM; }
+@object GenItemClass GPM0 = { GI_visMoniker = 'B', "Brett"; GII_identifier = TOOL_WALL; }
+@object GenItemClass GPM1 = { GI_visMoniker = 'Z', "Zimmer"; GII_identifier = TOOL_ROOM; }
+@object GenItemClass GPM2 = { GI_visMoniker = 'n', "Zimmername"; GII_identifier = TOOL_AREA; }
+@object GenItemClass GPM3 = { GI_visMoniker = 'D', "Durchgang"; GII_identifier = TOOL_DOOR; }
+@object GenItemClass GPM4 = { GI_visMoniker = 'F', "Fenster"; GII_identifier = TOOL_WINDOW; }
+@object GenItemClass GPM5 = { GI_visMoniker = 'M', "M\232bel"; GII_identifier = TOOL_SYMBOL; }
+@object GenItemClass GPM6 = { GI_visMoniker = 'E', "Elektrik"; GII_identifier = TOOL_LAMP; }
+@object GenItemClass GPM7 = { GI_visMoniker = 'a', "Ma\247"; GII_identifier = TOOL_DIMENSION; }
 
+/* Gruppe "genau bauen": Haus nach Mass und Brett nach Mass
+ * oeffnen ihre Dialoge (unten), Beispielhaus und Verdrahten
+ * wirken gleich; Moebel oeffnet das Katalogfenster. Die
+ * Buchstaben vor den Namen sind die Hotkeys im Menue. */
 @object GenInteractionClass GPExactGroup = {
     GI_comp = @GPHouseDialog, @GPSampleTrigger, @GPWallDialog, @GPSymDialog,
               @GPWireTrigger;
@@ -598,17 +655,21 @@
     PCI_attrs = @default & ~PCA_TEXT_MODE;
     PCI_output = process;
     PCI_docNameOutput = process;
-    PCI_docSizeInfo = { PAGE_W, PAGE_H, PT_PAPER,
-                        { PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN } };
+    PCI_docSizeInfo = { PAGE_WIDTH, PAGE_HEIGHT, PT_PAPER,
+                        { PAGE_MARGIN_POINTS, PAGE_MARGIN_POINTS, PAGE_MARGIN_POINTS, PAGE_MARGIN_POINTS } };
     ATTR_GEN_CONTROL_PROHIBIT_UI = (PRINTCF_PRINT_TRIGGER | PRINTCF_FAX_TRIGGER);
 }
+/* Gruppe "Einstellungen": Dialog fuer Abmessungen und Material,
+ * dazu die Auswahlmenues fuer Farben, Massstab, Gitter und
+ * Einrasten. Sie stehen als Untermenues im Menue, nicht als
+ * eigene Fenster. */
 @object GenInteractionClass GPSettingGroup = {
     GI_comp = @GPSetupDialog, @GPWallpMenu, @GPFloorMenu, @GPScaleMenu,
               @GPGridMenu, @GPSnapMenu;
     GII_visibility = GIV_SUB_GROUP;
 }
 
-/* Farben; die Reihenfolge gehoert zu wallpRGB[] in gobj.goh */
+/* Farben; die Reihenfolge gehoert zu wallpaperRgbTable[] in gobj.goh */
 @object GenInteractionClass GPWallpMenu = {
     GI_visMoniker = 'p', "Tapete im 3D-Bild";
     GI_comp = @GPWallpList;
@@ -630,7 +691,7 @@
 @object GenItemClass GPA6 = { GI_visMoniker = 'F', "Flieder"; GII_identifier = 6; }
 @object GenItemClass GPA7 = { GI_visMoniker = 'A', "Apricot"; GII_identifier = 7; }
 
-/* ... und zu floorRGB[] */
+/* ... und zu floorRgbTable[] */
 @object GenInteractionClass GPFloorMenu = {
     GI_visMoniker = 'o', "Boden im 3D-Bild";
     GI_comp = @GPFloorList;
@@ -652,7 +713,7 @@
 /* wie klein das Modell auf dem Blatt ist */
 /* Einstellungen als Auswahlmenues: Der GII_identifier ist hier kein
  * blossser Zaehler, sondern der wirkliche Wert (Massstab, Gitter- und
- * Einrastweite in Millimetern, Vorgaben als OP_...-Bits). Darum kann
+ * Einrastweite in Millimetern, Vorgaben als OPTION_...-Bits). Darum kann
  * gcmd.goh die Auswahl ohne Umrechnung uebernehmen, und die Leiste
  * mit denselben Werten laesst sich einfach gleichstellen. Die
  * GIGI_selection bzw. Vorgabe am Listenobjekt ist der Startwert,
@@ -664,7 +725,7 @@
 }
 @object GenItemGroupClass GPScaleList = {
     GI_comp = @GPS0, @GPS1, @GPS2, @GPS3, @GPS4, @GPS5;
-    GIGI_selection = DEF_SCALE;
+    GIGI_selection = DEFAULT_SCALE;
     GIGI_destination = process;
     GIGI_applyMsg = MSG_GP_SET_SCALE;
 }
@@ -712,21 +773,25 @@
 @object GenItemClass GPR4 = { GI_visMoniker = "2 cm"; GII_identifier = 20; }
 @object GenItemClass GPR5 = { GI_visMoniker = "5 cm"; GII_identifier = 50; }
 
+/* Die fuenf Schalter des Menues: Ihre GBI_identifier sind die
+ * OPTION_...-Bits aus puppen.goc; die ganze Maske geht als
+ * selectedBooleans an den Prozess (MSG_GP_SET_OPTS). Vorgabe ist
+ * OPTION_DEFAULT, also alle fuenf ein. */
 @object GenInteractionClass GPOptGroup = {
     GI_comp = @GPOptList;
     GII_visibility = GIV_SUB_GROUP;
 }
 @object GenBooleanGroupClass GPOptList = {
     GI_comp = @GPO0, @GPO1, @GPO2, @GPO3, @GPO4;
-    GBGI_selectedBooleans = OP_DEFAULT;
+    GBGI_selectedBooleans = OPTION_DEFAULT;
     GBGI_destination = process;
     GBGI_applyMsg = MSG_GP_SET_OPTS;
 }
-@object GenBooleanClass GPO0 = { GI_visMoniker = 'N', "Nur rechtwinklig zeichnen"; GBI_identifier = OP_ORTHO; }
-@object GenBooleanClass GPO1 = { GI_visMoniker = 'A', "An Brettern fangen";        GBI_identifier = OP_SNAP; }
-@object GenBooleanClass GPO2 = { GI_visMoniker = 'S', "Stelle M\232bel auf den Boden"; GBI_identifier = OP_FLOOR; }
-@object GenBooleanClass GPO3 = { GI_visMoniker = 'Z', "Zimmer beschriften";        GBI_identifier = OP_ROOMLABEL; }
-@object GenBooleanClass GPO4 = { GI_visMoniker = 'b', "Farbige M\232bel";             GBI_identifier = OP_COLOR; }
+@object GenBooleanClass GPO0 = { GI_visMoniker = 'N', "Nur rechtwinklig zeichnen"; GBI_identifier = OPTION_ORTHOGONAL; }
+@object GenBooleanClass GPO1 = { GI_visMoniker = 'A', "An Brettern fangen";        GBI_identifier = OPTION_SNAP; }
+@object GenBooleanClass GPO2 = { GI_visMoniker = 'S', "Stelle M\232bel auf den Boden"; GBI_identifier = OPTION_FLOOR; }
+@object GenBooleanClass GPO3 = { GI_visMoniker = 'Z', "Zimmer beschriften";        GBI_identifier = OPTION_ROOM_LABEL; }
+@object GenBooleanClass GPO4 = { GI_visMoniker = 'b', "Farbige M\232bel";             GBI_identifier = OPTION_COLOR; }
 
 @end PlanUI;
 
@@ -743,6 +808,14 @@
  * Bastelheft und 3D-Ansicht. */
 @start PlanDlgUI;
 
+/* Zu den Zahlenfeldern der Dialoge unten: GVLI_minimum und
+ * GVLI_maximum begrenzen die Eingabe, GVLI_value ist die
+ * Vorgabe, GVLI_increment der Schritt der Pfeile. Die Grenzen
+ * und Vorgaben sind Erfahrungswerte fuer sinnvolle Haeuser;
+ * ihre Herkunft ist im Code nicht belegt. GIT_COMMAND heisst:
+ * Der Dialog hat eine Antwortleiste mit dem Ausloese-Knopf;
+ * HINT_SEEK_REPLY_BAR setzt den Knopf dorthin,
+ * HINT_DEFAULT_DEFAULT_ACTION macht ihn zur Eingabetaste. */
 /* Haus nach Mass: legt alle Bretter und Zimmernamen auf einmal an */
 @object GenInteractionClass GPHouseDialog = {
     GI_visMoniker = 'H', "Haus nach Ma\247";
@@ -779,6 +852,9 @@
     GVLI_value = MakeWWFixed(2);
     GVLI_increment = MakeWWFixed(1);
 }
+/* Dachart: Die Auswahl-Nummern 0, 1, 2 gehoeren zur Auswertung
+ * in gbau.goh; hier steht nur die Wahl, keine Nachricht, weil
+ * erst der Knopf "Haus einsetzen" alles zusammen abschickt. */
 @object GenInteractionClass GPHRoofBox = {
     GI_visMoniker = "Dach:";
     GI_comp = @GPHRoof;
@@ -802,6 +878,11 @@
     HINT_DEFAULT_DEFAULT_ACTION;
 }
 
+/* Abmessungen und Material: Puppenmassstab und Material sind
+ * Auswahlmenues ohne eigene Nachricht; gelesen werden sie erst
+ * beim Knopf "Werte uebernehmen" (MSG_GP_SETUP_APPLY, gcmd.goh).
+ * Tiefe und Platte in Zentimetern, Rueckwand in Millimetern;
+ * die Umrechnung steht in gcmd.goh. */
 /* Masse und Material des ganzen Dokuments */
 @object GenInteractionClass GPSetupDialog = {
     GI_visMoniker = 'u', "Abmessungen und Material";
@@ -879,6 +960,11 @@
     HINT_DEFAULT_DEFAULT_ACTION;
 }
 
+/* Brett nach Mass: Laenge und Winkel sind Zahlenfelder, die
+ * Richtung eine Auswahl ohne Nachricht; der Knopf "Brett
+ * zeichnen" schickt MSG_GP_WALL_APPLY, und gcmd.goh liest dann
+ * alle drei Werte. Die Richtungs-Nummern 0 bis 3 sind rechts,
+ * unten, links, oben; 4 heisst freier Winkel. */
 /* Brett nach Mass: schliesst an das Ende des letzten Bretts an */
 @object GenInteractionClass GPWallDialog = {
     GI_visMoniker = 't', "Brett nach Ma\247";
@@ -940,6 +1026,13 @@
     GII_visibility = GIV_DIALOG;
     GII_type = GIT_COMMAND;
 }
+/* Katalogfenster von oben nach unten: Gruppenwahl (schickt
+ * gleich MSG_GP_SET_CATEGORY), darunter Liste und rechts
+ * Vorschau mit Breite und Hoehe. Die festen Groessen der Liste
+ * (24 Zeichen breit, 10 Zeilen) und der Vorschau (PREVIEW_WIDTH
+ * mal PREVIEW_HEIGHT) sind Erfahrungswerte; Herkunft im Code
+ * nicht belegt. Breite und Hoehe melden jede Aenderung gleich
+ * an den Prozess, damit die Vorschau mitgeht. */
 @object GenInteractionClass GPYCatBox = {
     GI_visMoniker = "Gruppe:";
     GI_comp = @GPYCat;
@@ -981,7 +1074,7 @@
     GVI_attrs = @default & ~GVA_FOCUSABLE;
     GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
     GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
-    HINT_FIXED_SIZE = { SST_PIXELS | PREV_W, SST_PIXELS | PREV_H, 0 };
+    HINT_FIXED_SIZE = { SST_PIXELS | PREVIEW_WIDTH, SST_PIXELS | PREVIEW_HEIGHT, 0 };
 }
 @object GenValueClass GPYWidth = {
     GI_visMoniker = 'B', "Breite am Modell (mm):";
@@ -1003,7 +1096,14 @@
 }
 @object GenGlyphClass GPYNote = { GI_visMoniker = "St\237ck w\212hlen, dann ins Zimmer klicken."; }
 
-/* Bastelheft: eine Seite in Druckgroesse; blaettern, zum Kapitel
+/* Bastelheft-Fenster: oben Kapitelwahl, Blaettern und
+ * Seitenanzeige, darunter die Seite, unten der Druck-Knopf in
+ * der Antwortleiste. GIA_NOT_USER_INITIATABLE: Das Fenster
+ * oeffnet nur der Prozess, nachdem er das Heft berechnet hat.
+ * Die Seitenanzeige hat feste Breite (16 Zeichen); Rollschritt
+ * und Fensterhoehe 330 sind Erfahrungswerte ohne belegte
+ * Herkunft. */
+/* Bastelheft: eine Seite in 3/4 der Druckgroesse; blaettern, zum Kapitel
  * springen, drucken */
 @object GenInteractionClass GPBookDialog = {
     GI_visMoniker = "Bastelheft";
@@ -1052,9 +1152,9 @@
     GVI_attrs = @default & ~GVA_FOCUSABLE;
     GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
     GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_SCROLLABLE;
-    GVI_docBounds = { 0, 0, BOOK_W, BOOK_H };
+    GVI_docBounds = { 0, 0, BOOK_WIDTH, BOOK_HEIGHT };
     GVI_increment = { 20, 40 };
-    HINT_FIXED_SIZE = { SST_PIXELS | BOOK_W, SST_PIXELS | 330, 0 };
+    HINT_FIXED_SIZE = { SST_PIXELS | BOOK_WIDTH, SST_PIXELS | 330, 0 };
 }
 @object GenTriggerClass GPKPrint = {
     GI_visMoniker = 'd', "Heft drucken...";
@@ -1063,6 +1163,11 @@
     HINT_SEEK_REPLY_BAR;
 }
 
+/* 3D-Fenster: Bild oben, darunter Drehen, Neigung und der
+ * Moebel-Schalter, in der Antwortleiste Neu zeichnen und Ins
+ * Blatt einsetzen. Die Neigungs-Nummern sind Gradzahlen
+ * (4, 12, 30); der Schalter traegt das Bit 1. Auch dieses
+ * Fenster oeffnet nur der Prozess. */
 /* 3D-Ansicht: das Fenster kann offen bleiben */
 @object GenInteractionClass GP3DDialog = {
     GI_visMoniker = "3D-Ansicht";
@@ -1076,7 +1181,7 @@
     GVI_attrs = @default & ~GVA_FOCUSABLE;
     GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
     GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT | GVDA_NO_SMALLER_THAN_CONTENT;
-    HINT_FIXED_SIZE = { SST_PIXELS | DREI_W, SST_PIXELS | DREI_H, 0 };
+    HINT_FIXED_SIZE = { SST_PIXELS | VIEW3D_WIDTH, SST_PIXELS | VIEW3D_HEIGHT, 0 };
 }
 @object GenInteractionClass GPDTools = {
     GI_comp = @GPDLeft, @GPDRight, @GPDTilt, @GPDOpts;
@@ -1126,6 +1231,10 @@
 
 @end PlanDlgUI;
 
+/* Die drei Zeichenflaechen der Fenster: Vorschau im Katalog,
+ * 3D-Bild und Heftseite. Sie haben keine eigenen Angaben; der
+ * Prozess zeichnet ihren Inhalt (gsym.goh, gdrei.goh, gheft.goh),
+ * weil er die Daten hat. */
 @start PrevUI;
 @object GPrevClass GPYPreview = {}
 @object GDreiClass GPDContent = {}

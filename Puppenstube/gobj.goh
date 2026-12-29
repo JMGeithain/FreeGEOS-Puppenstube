@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gobj.goh  -  Zeichenobjekte erzeugen und wiederfinden
  *
  *  Alle Teile einer Puppenstube sind gewoehnliche Objekte der GrObj-
@@ -19,32 +19,37 @@
 #pragma code_seg("ObjCode")
 
 /* Die Bibliothek uebergibt 16.16-Zahlen als Struktur WWFixed, gerechnet
- * wird mit WWFixedAsDWord. WW(f) sieht dieselben 4 Byte als Zahl an. */
-#define WW(f)   (*(WWFixedAsDWord *) &(f))      /* WWFixed <-> dword */
+ * wird mit WWFixedAsDWord. FixedAsDWord(f) sieht dieselben 4 Byte als Zahl an. */
+#define FixedAsDWord(fixedValue)   (*(WWFixedAsDWord *) &(fixedValue))      /* WWFixed <-> dword */
 
 /* ---- Farben: Nummer -> Rot, Gruen, Blau ---- */
-#define C_NONE      0           /* keine Flaeche */
-#define C_WHT       1           /* weiss */
-#define C_WOOD      2           /* Holz */
-#define C_SOFT      3           /* Polster, Kissen */
-#define C_WATER     4           /* Keramik, Glas, Folie */
-#define C_PLANT     5           /* Pflanzen */
-#define C_GRAY      6           /* Metall, Geraete */
-#define C_DARK      7           /* dunkle Teile */
-#define C_BLK       8           /* schwarz */
-#define C_WALLP     9           /* Tapete: Wahl im Menue */
-#define C_FLOOR     10          /* Fussboden: Wahl im Menue */
-#define C_YELL      11          /* Licht, Messing */
-#define C_COLD      12          /* blau */
-#define C_WARM      13          /* rot, auch Leitungen */
-#define C_CREAM     14          /* Lack, heller Stoff */
-#define C_ROOF      15          /* Dach */
-#define C_PINK      16          /* rosa Stoff */
-#define C_DARKWOOD  17          /* dunkles Holz, Haare */
-#define C_SKIN      18          /* Haut */
-#define NCOLOR      19
+#define COLOR_NONE      0           /* keine Flaeche */
+#define COLOR_WHITE       1           /* weiss */
+#define COLOR_WOOD      2           /* Holz */
+#define COLOR_SOFT      3           /* Polster, Kissen */
+#define COLOR_WATER     4           /* Keramik, Glas, Folie */
+#define COLOR_PLANT     5           /* Pflanzen */
+#define COLOR_GRAY      6           /* Metall, Geraete */
+#define COLOR_DARK      7           /* dunkle Teile */
+#define COLOR_BLACK       8           /* schwarz */
+#define COLOR_WALLPAPER     9           /* Tapete: Wahl im Menue */
+#define COLOR_FLOOR     10          /* Fussboden: Wahl im Menue */
+#define COLOR_YELLOW      11          /* Licht, Messing */
+#define COLOR_COLD      12          /* blau */
+#define COLOR_WARM      13          /* rot, auch Leitungen */
+#define COLOR_CREAM     14          /* Lack, heller Stoff */
+#define COLOR_ROOF      15          /* Dach */
+#define COLOR_PINK      16          /* rosa Stoff */
+#define COLOR_DARK_WOOD  17          /* dunkles Holz, Haare */
+#define COLOR_SKIN      18          /* Haut */
+#define COLOR_COUNT      19
 
-static const byte rgb[NCOLOR][3] = {
+/* Die folgenden Rot/Gruen/Blau-Werte (je 0 bis 255) sind von Hand
+ * gewaehlte Farbtoene; eine Herkunft einzelner Werte ist im Code
+ * nicht dokumentiert. Die Reihenfolge gehoert zu den COLOR_-Nummern
+ * oben und darf sich nicht verschieben, weil gespeicherte Objekte
+ * nur die Nummer kennen. */
+static const byte colorRgbTable[COLOR_COUNT][3] = {
     { 255, 255, 255 }, { 255, 255, 255 }, { 226, 188, 132 },
     { 150, 178, 218 }, { 206, 232, 246 }, { 112, 176, 104 },
     { 208, 208, 208 }, { 88, 88, 88 },    { 0, 0, 0 },
@@ -55,215 +60,243 @@ static const byte rgb[NCOLOR][3] = {
 };
 /* Auswahl fuer Tapete und Fussboden; die Reihenfolge gehoert zu
  * GPWallpList und GPFloorList in gplan.goh */
-#define NWALLP      8
-#define NFLOORC     6
-static const byte wallpRGB[NWALLP][3] = {
+#define WALLPAPER_COUNT      8
+#define FLOOR_COLOR_COUNT     6
+static const byte wallpaperRgbTable[WALLPAPER_COUNT][3] = {
     { 250, 236, 214 }, { 255, 255, 255 }, { 250, 222, 228 }, { 214, 230, 246 },
     { 218, 238, 212 }, { 255, 244, 190 }, { 232, 220, 242 }, { 240, 206, 180 } };
-static const byte floorRGB[NFLOORC][3] = {
+static const byte floorRgbTable[FLOOR_COLOR_COUNT][3] = {
     { 206, 158, 104 }, { 150, 100, 62 }, { 226, 226, 222 }, { 178, 190, 200 },
     { 168, 196, 160 }, { 206, 120, 104 } };
 
-static LineStyle lineStyle = LS_SOLID;  /* fuer SetStyle(): Leitungen
+static LineStyle currentLineStyle = LS_SOLID;  /* fuer ApplyLineStyle(): Leitungen
                                          * werden gestrichelt */
 
 /***********************************************************************
- *              GetColor
+ *              ReadObjectColor
  ***********************************************************************
- * ZWECK:       Farbe C_... als Rot, Gruen, Blau; Tapete und Fussboden
- *              nach der Wahl im Menue.
- * PARAMETER:   shade  Helligkeit in Prozent (3D-Ansicht), sonst 100
+ * ZWECK:       Farbe COLOR_... als Rot, Gruen, Blau; Tapete und
+ *              Fussboden nach der Wahl im Menue.
+ * PARAMETER:   colorIndex  Farbnummer COLOR_...
+ *              shade       Helligkeit in Prozent (3D-Ansicht), sonst 100
+ *              rgbOutput   bekommt drei Byte Rot, Gruen, Blau
+ * VORGEHEN:    Tabellenwert je Kanal mal shade durch 100; bei 100
+ *              bleibt die Farbe unveraendert.
  ***********************************************************************/
 static void
-GetColor(byte c, word shade, byte *out)
+ReadObjectColor(byte colorIndex, word shade, byte *rgbOutput)
 {
-    const byte *q = rgb[c];
+    const byte *rgbValues = colorRgbTable[colorIndex];
     word i;
 
-    if (c == C_WALLP) q = wallpRGB[wallpCol];
-    if (c == C_FLOOR) q = floorRGB[floorCol];
-    for (i = 0; i < 3; i++) out[i] = (byte) ((word) q[i] * shade / 100);
+    if (colorIndex == COLOR_WALLPAPER) rgbValues = wallpaperRgbTable[wallpaperColorIndex];
+    if (colorIndex == COLOR_FLOOR) rgbValues = floorRgbTable[floorColorIndex];
+    for (i = 0; i < 3; i++) rgbOutput[i] = (byte) ((word) rgbValues[i] * shade / 100);
 }
 
 /***********************************************************************
- *              NewShape
+ *              CreateShape
  ***********************************************************************
  * ZWECK:       Zeichenobjekt anlegen (noch ohne Farben, noch nicht im
  *              Blatt).
- * PARAMETER:   class  RectClass, EllipseClass, LineClass, ArcClass ...
- *              c      Mitte auf dem Blatt
- *              w, h   Breite und Hoehe vor dem Drehen; bei einer Linie
- *                     duerfen sie negativ sein (Richtung)
- *              u      Richtung der x-Achse des Objekts (Laenge 1)
+ * PARAMETER:   shapeClass  RectClass, EllipseClass, LineClass ...
+ *              center      Mitte auf dem Blatt (16.16)
+ *              widthFixed, heightFixed  Breite und Hoehe vor dem
+ *                     Drehen; bei einer Linie duerfen sie negativ
+ *                     sein (Richtung)
+ *              direction   Richtung der x-Achse des Objekts (Laenge 1)
+ * RUECKGABE:   das neue Objekt, noch ohne Farben und nicht im Blatt
  ***********************************************************************/
 static optr
-NewShape(ClassStruct *class, FPt *c, WWFixedAsDWord w, WWFixedAsDWord h, FPt *u)
+CreateShape(ClassStruct *shapeClass, FixedPoint *center, WWFixedAsDWord widthFixed, WWFixedAsDWord heightFixed, FixedPoint *direction)
 {
-    BasicInit bi;
-    optr obj;
+    BasicInit basicInitData;
+    optr drawingObject;
 
-    obj = @call gBody::MSG_GB_INSTANTIATE_GROBJ(class);
+    drawingObject = @call activeBody::MSG_GB_INSTANTIATE_GROBJ(shapeClass);
     /* Mitte: Ganzzahl und Bruchteil getrennt */
-    bi.BI_center.PDF_x.DWF_int = (sword) IntegerOf(c->x);
-    bi.BI_center.PDF_x.DWF_frac = FractionOf(c->x);
-    bi.BI_center.PDF_y.DWF_int = (sword) IntegerOf(c->y);
-    bi.BI_center.PDF_y.DWF_frac = FractionOf(c->y);
-    WW(bi.BI_width) = w;
-    WW(bi.BI_height) = h;
-    /* Drehmatrix aus der Richtung u: (cos, sin / -sin, cos) */
-    WW(bi.BI_transform.GTM_e11) = u->x;
-    WW(bi.BI_transform.GTM_e12) = u->y;
-    WW(bi.BI_transform.GTM_e21) = -(sdword) u->y;
-    WW(bi.BI_transform.GTM_e22) = u->x;
-    @call obj::MSG_GO_INIT_BASIC_DATA(&bi);
-    return obj;
+    basicInitData.BI_center.PDF_x.DWF_int = (sword) IntegerOf(center->x);
+    basicInitData.BI_center.PDF_x.DWF_frac = FractionOf(center->x);
+    basicInitData.BI_center.PDF_y.DWF_int = (sword) IntegerOf(center->y);
+    basicInitData.BI_center.PDF_y.DWF_frac = FractionOf(center->y);
+    FixedAsDWord(basicInitData.BI_width) = widthFixed;
+    FixedAsDWord(basicInitData.BI_height) = heightFixed;
+    /* Drehmatrix aus der Richtung: (cos, sin / -sin, cos) */
+    FixedAsDWord(basicInitData.BI_transform.GTM_e11) = direction->x;
+    FixedAsDWord(basicInitData.BI_transform.GTM_e12) = direction->y;
+    FixedAsDWord(basicInitData.BI_transform.GTM_e21) = -(sdword) direction->y;
+    FixedAsDWord(basicInitData.BI_transform.GTM_e22) = direction->x;
+    @call drawingObject::MSG_GO_INIT_BASIC_DATA(&basicInitData);
+    return drawingObject;
 }
 
 /***********************************************************************
- *              SetStyle
+ *              ApplyLineStyle
  ***********************************************************************
  * ZWECK:       Flaeche und Linie eines Objekts festlegen.
- * PARAMETER:   fill    Fuellfarbe C_..., C_NONE = durchsichtig
- *              line    Linienfarbe C_..., C_NONE = keine Linie
- *              width   Linienstaerke in Punkten (16.16)
- *              end     Linienende LE_...
- *              mark    Marke MARK_... (0 = keine), siehe puppen.goc
- *              id      Nummer zur Marke
+ * PARAMETER:   drawingObject  das Objekt
+ *              fillColor      Fuellfarbe COLOR_..., COLOR_NONE =
+ *                             durchsichtig
+ *              lineColor      Linienfarbe COLOR_..., COLOR_NONE =
+ *                             keine Linie
+ *              lineWidthFixed Linienstaerke in Punkten (16.16)
+ *              lineEndStyle   Linienende LE_...
+ *              objectMark     Marke MARK_... (0 = keine), puppen.goc
+ *              catalogId      Nummer zur Marke
+ * ZUSTAND:     Die Marke wird in der Gehrungsgrenze der Linie
+ *              versteckt (siehe unten), damit ReadObjectMark sie
+ *              spaeter wiederfindet.
  ***********************************************************************/
 static void
-SetStyle(optr obj, byte fill, byte line, WWFixedAsDWord width, LineEnd end,
-         word mark, word id)
+ApplyLineStyle(optr drawingObject, byte fillColor, byte lineColor, WWFixedAsDWord lineWidthFixed, LineEnd lineEndStyle,
+         word objectMark, word catalogId)
 {
-    GrObjBaseAreaAttrElement aa;
-    GLineAttr la;
-    byte q[3];
+    GrObjBaseAreaAttrElement areaAttr;
+    PlanLineAttr lineAttr;
+    byte rgbValues[3];
 
     /* Flaeche; SDM_0 = durchsichtig, SDM_100 = deckend */
-    memset(&aa, 0, sizeof(aa));
-    GetColor(fill, 100, q);
-    aa.GOBAAE_r = q[0];
-    aa.GOBAAE_g = q[1];
-    aa.GOBAAE_b = q[2];
-    aa.GOBAAE_mask = (fill == C_NONE) ? SDM_0 : SDM_100;
-    aa.GOBAAE_drawMode = MM_COPY;
-    aa.GOBAEE_pattern.HP_type = PT_SOLID;
-    aa.GOBAEE_backR = aa.GOBAEE_backG = aa.GOBAEE_backB = 255;
-    aa.GOBAEE_aaeType = (byte) GOAAET_BASE;
-    aa.GOBAAE_areaInfo = GOAAIR_TRANSPARENT;
-    @call obj::MSG_GO_SET_AREA_ATTR(&aa);
+    memset(&areaAttr, 0, sizeof(areaAttr));
+    ReadObjectColor(fillColor, 100, rgbValues);
+    areaAttr.GOBAAE_r = rgbValues[0];
+    areaAttr.GOBAAE_g = rgbValues[1];
+    areaAttr.GOBAAE_b = rgbValues[2];
+    areaAttr.GOBAAE_mask = (fillColor == COLOR_NONE) ? SDM_0 : SDM_100;
+    areaAttr.GOBAAE_drawMode = MM_COPY;
+    areaAttr.GOBAEE_pattern.HP_type = PT_SOLID;
+    areaAttr.GOBAEE_backR = areaAttr.GOBAEE_backG = areaAttr.GOBAEE_backB = 255;
+    areaAttr.GOBAEE_aaeType = (byte) GOAAET_BASE;
+    areaAttr.GOBAAE_areaInfo = GOAAIR_TRANSPARENT;
+    @call drawingObject::MSG_GO_SET_AREA_ATTR(&areaAttr);
 
+    /* Schritt 2: Linie. Die Linienfarbe kommt immer aus der festen
+     * Tabelle (nicht aus der Tapeten-/Bodenwahl), die Staerke aus
+     * currentLineStyle oben: Leitungen werden gestrichelt. */
     /* Linie */
-    memset(&la, 0, sizeof(la));
-    la.LA_r = rgb[line][0];
-    la.LA_g = rgb[line][1];
-    la.LA_b = rgb[line][2];
-    la.LA_end = end;
-    la.LA_join = LJ_MITERED;
-    WW(la.LA_width) = width;
-    la.LA_mask = (line == C_NONE) ? SDM_0 : SDM_100;
-    la.LA_lineStyle = lineStyle;
-    WW(la.LA_miter) = MakeWWFixed(11);          /* Vorgabe von GrObj */
+    memset(&lineAttr, 0, sizeof(lineAttr));
+    lineAttr.red = colorRgbTable[lineColor][0];
+    lineAttr.green = colorRgbTable[lineColor][1];
+    lineAttr.blue = colorRgbTable[lineColor][2];
+    lineAttr.lineEnd = lineEndStyle;
+    lineAttr.lineJoin = LJ_MITERED;
+    FixedAsDWord(lineAttr.lineWidth) = lineWidthFixed;
+    lineAttr.drawMask = (lineColor == COLOR_NONE) ? SDM_0 : SDM_100;
+    lineAttr.lineStyle = currentLineStyle;
+    FixedAsDWord(lineAttr.miterLimit) = MakeWWFixed(11);          /* Vorgabe von GrObj */
     /* Marke: Ganzzahl = MARK_..., Bruchteil = Nummer */
-    if (mark) WW(la.LA_miter) = ((dword) mark << 16) | id;
-    la.LA_type = (byte) GOLAET_BASE;
-    @call obj::MSG_GO_SET_LINE_ATTR((GrObjBaseLineAttrElement *) &la);
+    if (objectMark) FixedAsDWord(lineAttr.miterLimit) = ((dword) objectMark << 16) | catalogId;
+    lineAttr.attrType = (byte) GOLAET_BASE;
+    @call drawingObject::MSG_GO_SET_LINE_ATTR((GrObjBaseLineAttrElement *) &lineAttr);
 }
 
-/* Objekt fertigstellen, vorn ins Blatt haengen und markieren, damit es
- * sich gleich verschieben oder gruppieren laesst */
+/* Objekt fertigstellen, hinten ins Blatt haengen (GOBAGOR_LAST, also
+ * als juengstes Objekt obenauf) und markieren, damit es sich gleich
+ * verschieben oder gruppieren laesst. Reihenfolge wie im Dateikopf:
+ * erst Abmessungen rechnen, dann gueltig melden, dann einhaengen. */
 static void
-AddShape(optr obj)
+AddShapeToBody(optr drawingObject)
 {
-    @call obj::MSG_GO_CALC_PARENT_DIMENSIONS();
-    @call obj::MSG_GO_NOTIFY_GROBJ_VALID();
-    @call gBody::MSG_GB_ADD_GROBJ_THEN_DRAW(obj, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
-    @call obj::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+    @call drawingObject::MSG_GO_CALC_PARENT_DIMENSIONS();
+    @call drawingObject::MSG_GO_NOTIFY_GROBJ_VALID();
+    @call activeBody::MSG_GB_ADD_GROBJ_THEN_DRAW(drawingObject, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+    @call drawingObject::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
 }
 
-/* alle eben erzeugten (markierten) Teile zu einer Gruppe machen */
+/* Alle eben erzeugten (markierten) Teile zu einer Gruppe machen.
+ * Voraussetzung: Die Teile sind noch markiert, wie AddShapeToBody
+ * sie hinterlaesst; ohne Markierung entsteht keine Gruppe. */
 static void
-GroupSelected(void)
+GroupSelectedShapes(void)
 {
-    @call gBody::MSG_GB_GROUP_SELECTED_GROBJS();
+    @call activeBody::MSG_GB_GROUP_SELECTED_GROBJS();
 }
 
 /***********************************************************************
- *              AddWall
+ *              AddWallShape
  ***********************************************************************
  * ZWECK:       Ein Brett ist eine Linie in Brettdicke. Eckige
  *              Linienenden stehen um die halbe Dicke ueber, dadurch sind
  *              Ecken von selbst gefuellt.
- * PARAMETER:   a, b  Anfang und Ende der Mittellinie auf dem Blatt
- *              mm    Dicke in Millimetern
+ * PARAMETER:   startPoint, endPoint  Anfang und Ende der Mittellinie
+ *                     auf dem Blatt (16.16)
+ *              thicknessMm  Dicke in wirklichen Millimetern; sie wird
+ *                     zugleich als Nummer zur Marke MARK_WALL
+ *                     gespeichert, damit die Dicke wiederlesbar ist
  ***********************************************************************/
 static void
-AddWall(FPt *a, FPt *b, word mm)
+AddWallShape(FixedPoint *startPoint, FixedPoint *endPoint, word thicknessMm)
 {
-    static const FPt ux = { 0x10000, 0 };
-    FPt  c;
-    optr o;
+    static const FixedPoint unitDirection = { 0x10000, 0 };
+    FixedPoint  center;
+    optr wallObject;
 
     /* Eine Linie wird durch Mitte und (Breite, Hoehe) beschrieben; ihre
      * Breite und Hoehe duerfen negativ sein */
-    c.x = a->x + ((sdword) (b->x - a->x)) / 2;
-    c.y = a->y + ((sdword) (b->y - a->y)) / 2;
-    o = NewShape((ClassStruct *) &LineClass, &c, b->x - a->x, b->y - a->y, (FPt *) &ux);
-    SetStyle(o, C_NONE, C_DARKWOOD, PtFromMm(mm), LE_SQUARECAP, MARK_WALL, mm);
-    AddShape(o);
+    center.x = startPoint->x + ((sdword) (endPoint->x - startPoint->x)) / 2;
+    center.y = startPoint->y + ((sdword) (endPoint->y - startPoint->y)) / 2;
+    wallObject = CreateShape((ClassStruct *) &LineClass, &center, endPoint->x - startPoint->x, endPoint->y - startPoint->y, (FixedPoint *) &unitDirection);
+    ApplyLineStyle(wallObject, COLOR_NONE, COLOR_DARK_WOOD, PointsFromMm(thicknessMm), LE_SQUARECAP, MARK_WALL, thicknessMm);
+    AddShapeToBody(wallObject);
 }
 
 /***********************************************************************
- *              AddText
+ *              AddTextShape
  ***********************************************************************
  * ZWECK:       Text mittig um einen Punkt setzen (Raumname, Mass).
- * PARAMETER:   c      Mitte auf dem Blatt
- *              w, h   Groesse des Textrahmens in Punkten
- *              s      Text (GEOS-Zeichensatz, Zeilen mit \r)
- *              size   Schriftgroesse in Punkten
- *              sup    TRUE: letztes Zeichen hochstellen (m2)
- *              angle  Drehung in Grad gegen den Uhrzeigersinn
- *              mark   Marke MARK_... oder 0
+ * PARAMETER:   center  Mitte auf dem Blatt (16.16)
+ *              frameWidthPoints, frameHeightPoints  Textrahmen in
+ *                     Punkten
+ *              textStart  Text (GEOS-Zeichensatz, Zeilen mit \r)
+ *              fontSizePoints  Schriftgroesse in Punkten
+ *              superscriptLastChar  TRUE: letztes Zeichen hochstellen
+ *                     (fuer m2)
+ *              rotationAngle  Drehung in Grad gegen den Uhrzeigersinn
+ *              objectMark  Marke MARK_... oder 0
  * RUECKGABE:   das Textobjekt; es ist markiert
  ***********************************************************************/
 static optr
-AddText(FPt *c, word w, word h, char *s, word size, Boolean sup,
-        WWFixedAsDWord angle, word mark)
+AddTextShape(FixedPoint *center, word frameWidthPoints, word frameHeightPoints, char *textStart, word fontSizePoints, Boolean superscriptLastChar,
+        WWFixedAsDWord rotationAngle, word objectMark)
 {
-    GrObjInitializeData gi;
-    WWFixed ps;
-    FPt  p;
-    optr obj, ward;
-    word n = strlen(s);
+    GrObjInitializeData initializeData;
+    WWFixed pointSize;
+    FixedPoint  frameOrigin;
+    optr drawingObject, wardObject;
+    word textLength = strlen(textStart);
 
-    obj = @call gBody::MSG_GB_INSTANTIATE_GROBJ((ClassStruct *) &MultTextGuardianClass);
-    p.x = c->x - MakeWWFixed(w) / 2;
-    p.y = c->y - MakeWWFixed(h) / 2;
-    gi.GOID_position.PDF_x.DWF_int = (sword) IntegerOf(p.x);
-    gi.GOID_position.PDF_x.DWF_frac = FractionOf(p.x);
-    gi.GOID_position.PDF_y.DWF_int = (sword) IntegerOf(p.y);
-    gi.GOID_position.PDF_y.DWF_frac = FractionOf(p.y);
-    WW(gi.GOID_width) = MakeWWFixed(w);
-    WW(gi.GOID_height) = MakeWWFixed(h);
-    @call obj::MSG_GO_INITIALIZE(&gi);
-    SetStyle(obj, C_NONE, C_NONE, 0, LE_BUTTCAP, mark, 1);
+    drawingObject = @call activeBody::MSG_GB_INSTANTIATE_GROBJ((ClassStruct *) &MultTextGuardianClass);
+    frameOrigin.x = center->x - MakeWWFixed(frameWidthPoints) / 2;
+    frameOrigin.y = center->y - MakeWWFixed(frameHeightPoints) / 2;
+    initializeData.GOID_position.PDF_x.DWF_int = (sword) IntegerOf(frameOrigin.x);
+    initializeData.GOID_position.PDF_x.DWF_frac = FractionOf(frameOrigin.x);
+    initializeData.GOID_position.PDF_y.DWF_int = (sword) IntegerOf(frameOrigin.y);
+    initializeData.GOID_position.PDF_y.DWF_frac = FractionOf(frameOrigin.y);
+    FixedAsDWord(initializeData.GOID_width) = MakeWWFixed(frameWidthPoints);
+    FixedAsDWord(initializeData.GOID_height) = MakeWWFixed(frameHeightPoints);
+    @call drawingObject::MSG_GO_INITIALIZE(&initializeData);
+    ApplyLineStyle(drawingObject, COLOR_NONE, COLOR_NONE, 0, LE_BUTTCAP, objectMark, 1);
 
     /* Ein Text besteht aus zwei Objekten: dem Waechter (obj), der sich wie
      * eine Zeichenform verhaelt, und dem eigentlichen Textobjekt (ward).
      * TEXT_ADDRESS_PAST_END ... 0 = von Anfang bis Ende */
-    ward = @call obj::MSG_GOVG_GET_VIS_WARD_OD();
-    @call ward::MSG_VIS_TEXT_REPLACE_ALL_PTR(s, 0);
-    @call ward::MSG_VIS_TEXT_SET_FONT_ID(FID_DTC_URW_SANS, TEXT_ADDRESS_PAST_END, 0);
-    WW(ps) = MakeWWFixed(size);
-    @call ward::MSG_VIS_TEXT_SET_POINT_SIZE(ps, TEXT_ADDRESS_PAST_END, 0);
-    @call ward::MSG_VIS_TEXT_SET_PARA_ATTRIBUTES(VTPAA_JUSTIFICATION,
+    /* Schritt: Rahmen anlegen (oben), dann Text, Schrift und
+     * Mittigkeit setzen, zuletzt drehen, einhaengen und markieren.
+     * Die 1 als Nummer zur Marke ist ein fester Platzhalter ohne
+     * eigene Bedeutung; ausgewertet wird nur die Marke selbst. */
+    wardObject = @call drawingObject::MSG_GOVG_GET_VIS_WARD_OD();
+    @call wardObject::MSG_VIS_TEXT_REPLACE_ALL_PTR(textStart, 0);
+    @call wardObject::MSG_VIS_TEXT_SET_FONT_ID(FID_DTC_URW_SANS, TEXT_ADDRESS_PAST_END, 0);
+    FixedAsDWord(pointSize) = MakeWWFixed(fontSizePoints);
+    @call wardObject::MSG_VIS_TEXT_SET_POINT_SIZE(pointSize, TEXT_ADDRESS_PAST_END, 0);
+    @call wardObject::MSG_VIS_TEXT_SET_PARA_ATTRIBUTES(VTPAA_JUSTIFICATION,
         J_CENTER << VTPAA_JUSTIFICATION_OFFSET, TEXT_ADDRESS_PAST_END, 0);
-    if (sup)
-        @call ward::MSG_VIS_TEXT_SET_TEXT_STYLE(0, 0, 0, TS_SUPERSCRIPT, n, n - 1);
-    @call obj::MSG_GO_NOTIFY_GROBJ_VALID();
-    if (angle) @call obj::MSG_GO_ROTATE(angle, HANDLE_CENTER);
-    @call gBody::MSG_GB_ADD_GROBJ_THEN_DRAW(obj, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
-    @call obj::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
-    return obj;
+    if (superscriptLastChar)
+        @call wardObject::MSG_VIS_TEXT_SET_TEXT_STYLE(0, 0, 0, TS_SUPERSCRIPT, textLength, textLength - 1);
+    @call drawingObject::MSG_GO_NOTIFY_GROBJ_VALID();
+    if (rotationAngle) @call drawingObject::MSG_GO_ROTATE(rotationAngle, HANDLE_CENTER);
+    @call activeBody::MSG_GB_ADD_GROBJ_THEN_DRAW(drawingObject, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+    @call drawingObject::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+    return drawingObject;
 }
 
 /***********************************************************************
@@ -273,29 +306,33 @@ AddText(FPt *c, word w, word h, char *s, word size, Boolean sup,
  * Verweis zeigt auf den Vater zurueck und ist am untersten Bit des
  * Chunk-Handles zu erkennen.
  ***********************************************************************/
-/* erstes Kind des Blatts (isGroup = FALSE) oder einer Gruppe (TRUE) */
+/* Erstes Kind des Blatts (isGroup = FALSE) oder einer Gruppe (TRUE).
+ * Der Block wird nur kurz gesperrt, um den Kettenanfang zu lesen.
+ * RUECKGABE: erstes Objekt oder NullOptr, wenn die Kette leer ist. */
 static optr
-FirstChild(optr parent, Boolean isGroup)
+FirstChildObject(optr parent, Boolean isGroup)
 {
-    optr o;
+    optr childObject;
 
     ObjLockObjBlock(OptrToHandle(parent));
-    if (isGroup) o = ((GroupInstance *) ObjDerefGrObj(parent))->GI_drawHead.CP_firstChild;
-    else         o = ((GrObjBodyInstance *) ObjDerefVis(parent))->GBI_drawComp.CP_firstChild;
+    if (isGroup) childObject = ((GroupInstance *) ObjDerefGrObj(parent))->GI_drawHead.CP_firstChild;
+    else         childObject = ((GrObjBodyInstance *) ObjDerefVis(parent))->GBI_drawComp.CP_firstChild;
     MemUnlock(OptrToHandle(parent));
-    return o;
+    return childObject;
 }
 
-/* naechstes Objekt derselben Ebene oder NullOptr */
+/* Naechstes Objekt derselben Ebene oder NullOptr. Zeigt der Verweis
+ * auf den Vater zurueck (unterstes Bit gesetzt, siehe oben), ist die
+ * Kette zu Ende. */
 static optr
-NextChild(optr obj)
+NextChildObject(optr drawingObject)
 {
-    optr o;
+    optr nextObject;
 
-    ObjLockObjBlock(OptrToHandle(obj));
-    o = ((GrObjInstance *) ObjDerefGrObj(obj))->GOI_drawLink.LP_next;
-    MemUnlock(OptrToHandle(obj));
-    return ((word) OptrToChunk(o) & 1) ? NullOptr : o;
+    ObjLockObjBlock(OptrToHandle(drawingObject));
+    nextObject = ((GrObjInstance *) ObjDerefGrObj(drawingObject))->GOI_drawLink.LP_next;
+    MemUnlock(OptrToHandle(drawingObject));
+    return ((word) OptrToChunk(nextObject) & 1) ? NullOptr : nextObject;
 }
 
 /***********************************************************************
@@ -303,117 +340,134 @@ NextChild(optr obj)
  ***********************************************************************
  * Alles, was ein Klick erzeugt (z.B. vier Waende und die Beschriftung),
  * wird mit einem Schritt zurueckgenommen:
- *    UndoBegin(Titel)   Schritt beginnen
- *    MakeBegin()        ab hier merkt sich GrObj keine Einzelheiten
+ *    BeginUndoChain(Titel)   Schritt beginnen
+ *    BeginMakeGroup()        ab hier merkt sich GrObj keine Einzelheiten
  *    ... Objekte erzeugen ...
- *    MakeEnd()          "Objekt loeschen" fuer jedes neue Objekt merken
- *    UndoEnd()          Schritt abschliessen
+ *    EndMakeGroup()          "Objekt loeschen" fuer jedes neue Objekt merken
+ *    EndUndoChain()          Schritt abschliessen
  * Neue Objekte haengen immer hinten an der Kette des Blatts; alles nach
  * dem bisher letzten Objekt ist also neu.
  ***********************************************************************/
 static void
-UndoBegin(optr title)
+/* Einen Schritt fuer Rueckgaengig beginnen; titleObject ist der
+ * Text, der im Menue als Name des Schritts erscheint. */
+BeginUndoChain(optr titleObject)
 {
-    @call process::MSG_GEN_PROCESS_UNDO_START_CHAIN(title, NullOptr);
+    @call process::MSG_GEN_PROCESS_UNDO_START_CHAIN(titleObject, NullOptr);
 }
 
 static void
-UndoEnd(void)
+/* Den begonnenen Schritt abschliessen (TRUE: Schritt uebernehmen). */
+EndUndoChain(void)
 {
     @call process::MSG_GEN_PROCESS_UNDO_END_CHAIN(TRUE);
 }
 
-/* letztes Objekt auf dem Blatt */
+/* Letztes Objekt auf dem Blatt oder NullOptr bei leerem Blatt.
+ * BeginMakeGroup merkt es sich als Grenze: Alles, was danach in der
+ * Kette auftaucht, ist in diesem Zug neu entstanden. */
 static optr
-LastChild(void)
+LastChildObject(void)
 {
-    optr o, last = NullOptr;
+    optr object, lastObject = NullOptr;
 
-    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) last = o;
-    return last;
+    for (object = FirstChildObject(activeBody, FALSE); object; object = NextChildObject(object)) lastObject = object;
+    return lastObject;
 }
 
 static void
-MakeBegin(void)
+/* Ab hier neue Objekte nicht einzeln merken; EndMakeGroup traegt
+ * fuer jedes neue Objekt einen Loesch-Schritt ein. */
+BeginMakeGroup(void)
 {
-    undoLast = LastChild();
+    undoLastObject = LastChildObject();
     @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(FALSE);
 }
 
 static void
-MakeEnd(void)
+/* Gruppe abschliessen: erst Einzelmerken wieder einschalten, dann
+ * alle Objekte nach undoLastObject durchgehen und je Objekt die
+ * Nachricht MSG_GO_REMOVE_FROM_BODY als Ruecknahme eintragen. */
+EndMakeGroup(void)
 {
-    AddUndoActionStruct au;
-    Message msg = MSG_GO_REMOVE_FROM_BODY;
-    optr o;
+    AddUndoActionStruct undoAction;
+    Message undoMessage = MSG_GO_REMOVE_FROM_BODY;
+    optr newObject;
 
     @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
-    o = undoLast ? NextChild(undoLast) : FirstChild(gBody, FALSE);
-    for (; o; o = NextChild(o)) {
-        @call o::MSG_GO_GENERATE_UNDO_UNDO_CLEAR_CHAIN();   /* Freigabe */
-        memset(&au, 0, sizeof(au));
-        au.AUAS_data.UAS_dataType = UADT_FLAGS;
+    newObject = undoLastObject ? NextChildObject(undoLastObject) : FirstChildObject(activeBody, FALSE);
+    for (; newObject; newObject = NextChildObject(newObject)) {
+        @call newObject::MSG_GO_GENERATE_UNDO_UNDO_CLEAR_CHAIN();   /* Freigabe */
+        memset(&undoAction, 0, sizeof(undoAction));
+        undoAction.AUAS_data.UAS_dataType = UADT_FLAGS;
         /* oberes Wort: Nachricht, die GrObj beim Zuruecknehmen schickt */
-        au.AUAS_data.UAS_appType = (dword) msg << 16;
-        au.AUAS_output = o;
-        @call process::MSG_GEN_PROCESS_UNDO_ADD_ACTION(&au);
+        undoAction.AUAS_data.UAS_appType = (dword) undoMessage << 16;
+        undoAction.AUAS_output = newObject;
+        @call process::MSG_GEN_PROCESS_UNDO_ADD_ACTION(&undoAction);
     }
 }
 
-/* bisherige Markierung aufheben, z.B. vor dem ersten neuen Teil. Das soll
- * den letzten Schritt von "Rueckgaengig" nicht verdraengen. */
+/* Bisherige Markierung aufheben, z.B. vor dem ersten neuen Teil. Das
+ * soll den letzten Schritt von "Rueckgaengig" nicht verdraengen,
+ * darum laeuft es zwischen IGNORE und ACCEPT. */
 static void
-Deselect(void)
+DeselectAllShapes(void)
 {
     @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(FALSE);
-    @call gBody::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+    @call activeBody::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
     @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
 }
 
-/* gehoert das Objekt zu dieser Klasse (oder einer davon abgeleiteten)? */
+/* Gehoert das Objekt zu dieser Klasse (oder einer davon
+ * abgeleiteten)? RUECKGABE: TRUE oder FALSE von der Bibliothek. */
 static Boolean
-IsClass(optr obj, ClassStruct *class)
+ObjectIsClass(optr drawingObject, ClassStruct *class)
 {
-    return @call obj::MSG_META_IS_OBJECT_IN_CLASS(class);
+    return @call drawingObject::MSG_META_IS_OBJECT_IN_CLASS(class);
 }
 
 /***********************************************************************
- *              GetMark
+ *              ReadObjectMark
  ***********************************************************************
  * ZWECK:       Marke eines Objekts lesen (Gehrungsgrenze der Linie).
- * PARAMETER:   obj    Objekt
- *              id     bekommt die Nummer zur Marke
- *              width  bekommt die Linienstaerke
+ * PARAMETER:   drawingObject  Objekt
+ *              catalogId      bekommt die Nummer zur Marke
+ *              width          bekommt die Linienstaerke (16.16)
  * RUECKGABE:   MARK_... oder eine andere Zahl (kein Objekt der Puppenstube)
  * VORGEHEN:    Das Objekt kennt nur eine Nummer (Token); die Attribute
  *              selbst stehen in einer Tabelle des Attributverwalters.
  ***********************************************************************/
 static word
-GetMark(optr obj, word *id, WWFixedAsDWord *width)
+ReadObjectMark(optr drawingObject, word *catalogId, WWFixedAsDWord *width)
 {
-    GLineAttr *la;
-    MemHandle    bh = OptrToHandle(gBody), mh;
-    optr         goam;
-    VMFileHandle file;
-    word         token, arr, size;
-    dword        ml = 0;
+    PlanLineAttr *lineAttr;
+    MemHandle    bodyHandle = OptrToHandle(activeBody), memoryHandle;
+    optr         attributeManager;
+    VMFileHandle vmFile;
+    word         lineAttrToken, lineAttrArrayHandle, elementSize;
+    dword        miterLimitValue = 0;
 
-    token = @call obj::MSG_GO_GET_GROBJ_LINE_TOKEN();
-    if (token == CA_NULL_ELEMENT) return 0;             /* z.B. Gruppe */
-    file = (VMFileHandle) MemGetInfo(bh, MGIT_OWNER_OR_VM_FILE_HANDLE);
+    lineAttrToken = @call drawingObject::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    /* Schritt 1: Linienattribut-Nummer des Objekts holen; ohne sie
+     * (z.B. Gruppe) gibt es keine Marke. Schritt 2: ueber den
+     * Attributverwalter im selben Block die Attributzeile in der
+     * VM-Datei lesen. Schritt 3: Gehrungsgrenze in Marke (oberes
+     * Wort) und Nummer (unteres Wort) zerlegen. */
+    if (lineAttrToken == CA_NULL_ELEMENT) return 0;             /* z.B. Gruppe */
+    vmFile = (VMFileHandle) MemGetInfo(bodyHandle, MGIT_OWNER_OR_VM_FILE_HANDLE);
     /* Attributverwalter liegt im selben Block wie das Zeichenblatt */
-    goam = ConstructOptr(bh, OptrToChunk(@GGoamTemplate));
-    ObjLockObjBlock(bh);
-    arr = ((GrObjAttributeManagerInstance *) ObjDerefGrObj(goam))->GOAMI_lineAttrArrayHandle;
-    MemUnlock(bh);
+    attributeManager = ConstructOptr(bodyHandle, OptrToChunk(@GGoamTemplate));
+    ObjLockObjBlock(bodyHandle);
+    lineAttrArrayHandle = ((GrObjAttributeManagerInstance *) ObjDerefGrObj(attributeManager))->GOAMI_lineAttrArrayHandle;
+    MemUnlock(bodyHandle);
 
-    VMLock(file, arr, &mh);
-    la = ChunkArrayElementToPtr(ConstructOptr(mh, ATTR_CHUNK), token, &size);
-    ml = WW(la->LA_miter);
-    *width = WW(la->LA_width);
-    VMUnlock(mh);
-    *id = (word) ml;
-    return (word) (ml >> 16);
+    VMLock(vmFile, lineAttrArrayHandle, &memoryHandle);
+    lineAttr = ChunkArrayElementToPtr(ConstructOptr(memoryHandle, ATTR_CHUNK_ID), lineAttrToken, &elementSize);
+    miterLimitValue = FixedAsDWord(lineAttr->miterLimit);
+    *width = FixedAsDWord(lineAttr->lineWidth);
+    VMUnlock(memoryHandle);
+    *catalogId = (word) miterLimitValue;
+    return (word) (miterLimitValue >> 16);
 }
 
 /***********************************************************************
@@ -429,46 +483,49 @@ GetMark(optr obj, word *id, WWFixedAsDWord *width)
 static void
 CollectWalls(void)
 {
-    ObjectTransform t;
-    GrObjInstance  *gi;
-    optr  o;
-    word  id;
-    WWFixedAsDWord width, hw, hh, dx, dy;
-    FPt   c;
-    Wall *w;
+    ObjectTransform transform;
+    GrObjInstance  *objectInstance;
+    optr  object;
+    word  catalogId;
+    WWFixedAsDWord lineWidthFixed, halfWidth, halfHeight, deltaX, deltaY;
+    FixedPoint   center;
+    Wall *wall;
 
-    nWalls = 0;
-    for (o = FirstChild(gBody, FALSE); o && nWalls < MAXWALL; o = NextChild(o)) {
-        if (GetMark(o, &id, &width) != MARK_WALL) continue;
-        ObjLockObjBlock(OptrToHandle(o));
-        gi = ObjDerefGrObj(o);
-        t = *(ObjectTransform *) LMemDeref(ConstructOptr(OptrToHandle(o),
-                                                         gi->GOI_normalTransform));
-        MemUnlock(OptrToHandle(o));
+    wallCount = 0;
+    for (object = FirstChildObject(activeBody, FALSE); object && wallCount < WALL_MAX; object = NextChildObject(object)) {
+        if (ReadObjectMark(object, &catalogId, &lineWidthFixed) != MARK_WALL) continue;
+        ObjLockObjBlock(OptrToHandle(object));
+        objectInstance = ObjDerefGrObj(object);
+        transform = *(ObjectTransform *) LMemDeref(ConstructOptr(OptrToHandle(object),
+                                                         objectInstance->GOI_normalTransform));
+        MemUnlock(OptrToHandle(object));
 
         /* Vektor von der Mitte zum Ende, mit der Matrix gedreht */
-        hw = (sdword) WW(t.OT_width) / 2;
-        hh = (sdword) WW(t.OT_height) / 2;
-        dx = GrMulWWFixed(hw, WW(t.OT_transform.GTM_e11)) +
-             GrMulWWFixed(hh, WW(t.OT_transform.GTM_e21));
-        dy = GrMulWWFixed(hw, WW(t.OT_transform.GTM_e12)) +
-             GrMulWWFixed(hh, WW(t.OT_transform.GTM_e22));
-        c.x = ((dword) t.OT_center.PDF_x.DWF_int << 16) | t.OT_center.PDF_x.DWF_frac;
-        c.y = ((dword) t.OT_center.PDF_y.DWF_int << 16) | t.OT_center.PDF_y.DWF_frac;
+        halfWidth = (sdword) FixedAsDWord(transform.OT_width) / 2;
+        halfHeight = (sdword) FixedAsDWord(transform.OT_height) / 2;
+        deltaX = GrMulWWFixed(halfWidth, FixedAsDWord(transform.OT_transform.GTM_e11)) +
+             GrMulWWFixed(halfHeight, FixedAsDWord(transform.OT_transform.GTM_e21));
+        deltaY = GrMulWWFixed(halfWidth, FixedAsDWord(transform.OT_transform.GTM_e12)) +
+             GrMulWWFixed(halfHeight, FixedAsDWord(transform.OT_transform.GTM_e22));
+        center.x = ((dword) transform.OT_center.PDF_x.DWF_int << 16) | transform.OT_center.PDF_x.DWF_frac;
+        center.y = ((dword) transform.OT_center.PDF_y.DWF_int << 16) | transform.OT_center.PDF_y.DWF_frac;
 
-        w = &walls[nWalls];
+        wall = &walls[wallCount];
         /* Anfang = Mitte - Vektor, Ende = Mitte + Vektor */
-        w->a.x = c.x - dx;
-        w->a.y = c.y - dy;
-        w->b.x = c.x + dx;
-        w->b.y = c.y + dy;
-        w->th = width;
-        w->len = Hypot(w->b.x - w->a.x, w->b.y - w->a.y);
-        if (w->len < 0x8000) continue;                  /* kuerzer als 1/2 Punkt */
+        wall->start.x = center.x - deltaX;
+        wall->start.y = center.y - deltaY;
+        wall->end.x = center.x + deltaX;
+        wall->end.y = center.y + deltaY;
+        wall->thickness = lineWidthFixed;
+        wall->length = VectorLength(wall->end.x - wall->start.x, wall->end.y - wall->start.y);
+        /* 0x8000 ist ein halber Punkt (16.16): kuerzere Bretter
+         * werden uebergangen, weil ihre Richtung nicht verlaesslich
+         * ist und sie beim Fangen nur stoeren wuerden. */
+        if (wall->length < 0x8000) continue;                  /* kuerzer als 1/2 Punkt */
         /* Richtung auf Laenge 1 bringen */
-        w->u.x = GrSDivWWFixed(w->b.x - w->a.x, w->len);
-        w->u.y = GrSDivWWFixed(w->b.y - w->a.y, w->len);
-        nWalls++;
+        wall->direction.x = GrSDivWWFixed(wall->end.x - wall->start.x, wall->length);
+        wall->direction.y = GrSDivWWFixed(wall->end.y - wall->start.y, wall->length);
+        wallCount++;
     }
 }
 

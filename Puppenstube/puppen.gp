@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+#  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
 #  DATEI:     puppen.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################

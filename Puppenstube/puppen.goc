@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     puppen.goc  -  Hauptdatei: Typen, Klassen, Variablen,
  *                            Programm- und Dokumentobjekte
  *
@@ -32,26 +32,26 @@
  *    alle GeoDraw-Befehle auch auf Bretter und Moebel. Damit das Programm
  *    sie wiedererkennt, traegt das Linienattribut der ersten Form eine
  *    Marke: die Gehrungsgrenze (miterLimit), die bei einzelnen Formen sonst
- *    keine Wirkung hat. Siehe MARK_... und GetMark().
- *    Analyse() (gteil.goh) liest das Blatt jedesmal frisch und macht aus den
+ *    keine Wirkung hat. Siehe MARK_... und ReadObjectMark().
+ *    AnalysePlan() (gteil.goh) liest das Blatt jedesmal frisch und macht aus den
  *    Linien Bretter mit genauem Zuschnitt. Daraus entstehen Bastelheft,
  *    3D-Bild und Pruefung. Eine zweite Buchfuehrung gibt es nicht.
  *
  *  SO LIEST MAN DEN QUELLTEXT AM BESTEN - Beispiel "Moebel einsetzen"
  *    1. Knopf "Moebel...": gplan.goh schickt MSG_GP_OPEN_SYM an den
- *       Prozess; gcmd.goh oeffnet das Fenster und ruft SetTool().
+ *       Prozess; gcmd.goh oeffnet das Fenster und ruft SetCurrentTool().
  *    2. Maustaste im Blatt gedrueckt: GBodyClass bekommt
- *       MSG_META_LARGE_START_SELECT (gtool.goh) und ruft ToolStart():
+ *       MSG_META_LARGE_START_SELECT (gtool.goh) und ruft StartToolDrag():
  *       Bretter einsammeln, Stueck hinstellen, Vorschau zeigen.
- *    3. Maus bewegt: MSG_META_LARGE_PTR -> ToolMove() -> PlaceSymbol():
+ *    3. Maus bewegt: MSG_META_LARGE_PTR -> MoveToolDrag() -> PlaceSymbolPreview():
  *       auf den Boden stellen oder unter die Decke haengen.
- *    4. Maustaste losgelassen: MSG_META_LARGE_END_SELECT -> ToolEnd() ->
- *       Finish() -> InsertSymbol() (gsym.goh) legt die Formen in der
+ *    4. Maustaste losgelassen: MSG_META_LARGE_END_SELECT -> EndToolDrag() ->
+ *       FinishDrag() -> InsertCatalogPiece() (gsym.goh) legt die Formen in der
  *       Dokumentdatei an und fasst sie zu einer Gruppe zusammen.
  *  Beispiel "Bastelheft"
- *    MSG_GP_BOOK (gheft.goh) ruft Analyse() und PackPlates(), dann
+ *    MSG_GP_BOOK (gheft.goh) ruft AnalysePlan() und PackPlates(), dann
  *    BuildBook() (gtext.goh). Das liefert einen Text mit einfachen
- *    Steuerzeichen am Zeilenanfang. PageRun() bricht ihn auf Seiten um und
+ *    Steuerzeichen am Zeilenanfang. LayoutBookPages() bricht ihn auf Seiten um und
  *    zeichnet sie - fuer Fenster und Drucker mit demselben Code.
  *
  *  GOC IN KUERZE (fuer Leser, die nur C kennen)
@@ -99,8 +99,8 @@
  *    klein das Modell gegen die Wirklichkeit ist. Der Zeichenmassstab
  *    (z.B. 1:5) sagt, wie klein das Modell auf dem Blatt ist.
  *    Gerechnet wird in ganzen Millimetern am Modell (sdword), auf dem
- *    Blatt in Punkten mit 16 Bit Nachkomma (WWFixedAsDWord). PtFromMm()
- *    und MmFromPt() rechnen mit dem Zeichenmassstab um.
+ *    Blatt in Punkten mit 16 Bit Nachkomma (WWFixedAsDWord). PointsFromMm()
+ *    und MmFromPoints() rechnen mit dem Zeichenmassstab um.
  *
  *  Umlaute in C-Texten im GEOS-Zeichensatz: \212 = ae, \232 = oe,
  *  \237 = ue, \247 = ss, \200 = Ae, \205 = Oe, \206 = Ue.
@@ -139,52 +139,55 @@
 /***********************************************************************
  *              Konstanten
  ***********************************************************************/
-#define MANUF_ID        16506           /* Hersteller-ID von Johannes Moeller */
+#define MANUFACTURER_ID        16506           /* Hersteller-ID von Johannes Moeller */
 #define DOC_TOKEN       "PUPD"          /* Kennung der Puppenstuben-Dokumente */
 
 #define PROTO_MAJOR     1               /* Fassung des Dokumentformats */
 #define PROTO_MINOR     0
 
+/* Die Zahlen in diesem Abschnitt sind Vorgaben und Grenzen. Wo
+ * kein Grund dabeisteht, ist es ein Erfahrungswert aus dem Bau
+ * des Programms; seine Herkunft ist im Code nicht belegt. */
 #define RULER_SIZE      15              /* Breite der Lineale (Bildpunkte) */
-#define DEF_WIDTH       842             /* Vorgabe: DIN A4 quer (Punkte) */
-#define DEF_HEIGHT      595
-#define DEF_MARGIN      36              /* Vorgabe: Rand des Blatts */
-#define DEF_SCALE       5               /* Vorgabe: Zeichenmassstab 1:5 */
-#define DEF_DOLL        12              /* Vorgabe: Puppenmassstab 1:12 */
-#define DEF_DEPTH       290             /* Vorgabe: Tiefe des Hauses in mm; so
+#define DEFAULT_WIDTH       842             /* Vorgabe: DIN A4 quer (Punkte) */
+#define DEFAULT_HEIGHT      595
+#define DEFAULT_MARGIN      36              /* Vorgabe: Rand des Blatts */
+#define DEFAULT_SCALE       5               /* Vorgabe: Zeichenmassstab 1:5 */
+#define DEFAULT_DOLL_SCALE        12              /* Vorgabe: Puppenmassstab 1:12 */
+#define DEFAULT_DEPTH_MM       290             /* Vorgabe: Tiefe des Hauses in mm; so
                                          * passen zwei Streifen auf 60 cm */
-#define DEF_BACK        3               /* Vorgabe: Dicke der Rueckwand in mm */
-#define DEF_PLATEW      1200            /* Vorgabe: Platte im Baumarkt in mm */
-#define DEF_PLATEH      600
+#define DEFAULT_BACK_MM        3               /* Vorgabe: Dicke der Rueckwand in mm */
+#define DEFAULT_PLATE_WIDTH_MM      1200            /* Vorgabe: Platte im Baumarkt in mm */
+#define DEFAULT_PLATE_HEIGHT_MM      600
 
 /* ---- Werkzeuge der Leiste "Puppenstube" ---- */
-#define T_NONE          0               /* keins: GeoDraw-Werkzeug aktiv */
-#define T_WALL          1               /* Brett ziehen */
-#define T_ROOM          2               /* Zimmer aus vier Brettern */
-#define T_DOOR          3               /* Durchgang, Tuer, Treppenoeffnung */
-#define T_WINDOW        4               /* Fenster in ein Brett setzen */
-#define T_SYMBOL        5               /* Moebel einsetzen */
-#define T_DIM           6               /* Mass ziehen */
-#define T_AREA          7               /* Zimmer anklicken: Name, Groesse */
-#define T_LAMP          8               /* Lampe, Schalter, Stromquelle */
-#define T_ACTION        9               /* Gruppe "Auswertung": nur Knoepfe */
+#define TOOL_NONE          0               /* keins: GeoDraw-Werkzeug aktiv */
+#define TOOL_WALL          1               /* Brett ziehen */
+#define TOOL_ROOM          2               /* Zimmer aus vier Brettern */
+#define TOOL_DOOR          3               /* Durchgang, Tuer, Treppenoeffnung */
+#define TOOL_WINDOW        4               /* Fenster in ein Brett setzen */
+#define TOOL_SYMBOL        5               /* Moebel einsetzen */
+#define TOOL_DIMENSION           6               /* Mass ziehen */
+#define TOOL_AREA          7               /* Zimmer anklicken: Name, Groesse */
+#define TOOL_LAMP          8               /* Lampe, Schalter, Stromquelle */
+#define TOOL_ACTION        9               /* Gruppe "Auswertung": nur Knoepfe */
 
 /* ---- Arten von Oeffnungen in Brettern ----
- * In der Marke steht Art * OPEN_KIND + Breite des Vorbilds in cm; die
+ * In der Marke steht Art * OPENING_KIND_FACTOR + Breite des Vorbilds in cm; die
  * Breite liegt quer zum Blatt, also in der Tiefe des Hauses. */
-#define DK_OPEN         0               /* Durchgang */
-#define DK_DOOR         1               /* Tuer mit Blatt */
-#define DK_WINDOW       2               /* Fenster */
-#define DK_STAIR        3               /* Treppenoeffnung im Boden */
-#define OPEN_KIND       4096
+#define DOOR_OPEN         0               /* Durchgang */
+#define DOOR_DOOR         1               /* Tuer mit Blatt */
+#define DOOR_WINDOW       2               /* Fenster */
+#define DOOR_STAIR        3               /* Treppenoeffnung im Boden */
+#define OPENING_KIND_FACTOR       4096
 
-/* ---- Schalter im Menue Puppenstube (opts) ---- */
-#define OP_ORTHO        0x0001          /* Bretter nur waagrecht/senkrecht */
-#define OP_SNAP         0x0002          /* an Brettern fangen */
-#define OP_FLOOR        0x0004          /* Moebel auf den Boden stellen */
-#define OP_ROOMLABEL    0x0008          /* neue Zimmer beschriften */
-#define OP_COLOR        0x0010          /* Moebel farbig */
-#define OP_DEFAULT      (OP_ORTHO | OP_SNAP | OP_FLOOR | OP_ROOMLABEL | OP_COLOR)
+/* ---- Schalter im Menue Puppenstube (planOptions) ---- */
+#define OPTION_ORTHOGONAL        0x0001          /* Bretter nur waagrecht/senkrecht */
+#define OPTION_SNAP         0x0002          /* an Brettern fangen */
+#define OPTION_FLOOR        0x0004          /* Moebel auf den Boden stellen */
+#define OPTION_ROOM_LABEL    0x0008          /* neue Zimmer beschriften */
+#define OPTION_COLOR        0x0010          /* Moebel farbig */
+#define OPTION_DEFAULT      (OPTION_ORTHOGONAL | OPTION_SNAP | OPTION_FLOOR | OPTION_ROOM_LABEL | OPTION_COLOR)
 
 /* ---- Marken im Linienattribut (Ganzzahl der Gehrungsgrenze) ----
  * Der Nachkommateil sagt, was es genau ist (z.B. Nummer des Moebels). */
@@ -195,28 +198,36 @@
 #define MARK_DIM        205             /* erste Form einer Masslinie */
 #define MARK_WIRE       207             /* erste Form des Leitungsplans */
 
-#define MAXWALL         100             /* so viele Bretter werden gelesen */
-#define MAXOPEN         50              /* Oeffnungen */
-#define MAXPIECE        150             /* Moebel und Lampen */
-#define MAXPART         50              /* verschiedene Zuschnitte */
-#define NCAT            7               /* Gruppen im Katalog */
-#define SNAP_PT         7               /* Fangweite in Punkten auf dem Blatt */
-#define ATTR_CHUNK      0x10            /* Attributtabelle in ihrem VM-Block */
-#define PREV_W          150             /* Groesse der Vorschau */
-#define PREV_H          110
-#define DREI_W          420             /* 3D-Ansicht: Groesse im Fenster */
-#define DREI_H          260
-#define PIC_W           340             /* ... und auf dem Blatt (Punkte) */
-#define PIC_H           210
+/* Obergrenzen der festen Felder weiter unten (boards[], opens[],
+ * pieces[], parts[]). Sie begrenzen, wie viel AnalysePlan() von
+ * einem Blatt liest; mehr wird nicht mitgezaehlt. */
+#define WALL_MAX         100             /* so viele Bretter werden gelesen */
+#define OPENING_MAX         50              /* Oeffnungen */
+#define PIECE_MAX        150             /* Moebel und Lampen */
+#define PART_MAX         50              /* verschiedene Zuschnitte */
+#define CATEGORY_COUNT            7               /* Gruppen im Katalog */
+#define SNAP_POINTS         7               /* Fangweite in Punkten auf dem Blatt */
+#define ATTR_CHUNK_ID      0x10            /* Attributtabelle in ihrem VM-Block */
+/* Feste Bildgroessen: Vorschau im Katalogfenster, 3D-Bild im
+ * Fenster und als eingesetztes Bild auf dem Blatt. */
+#define PREVIEW_WIDTH          150             /* Groesse der Vorschau */
+#define PREVIEW_HEIGHT          110
+#define VIEW3D_WIDTH          420             /* 3D-Ansicht: Groesse im Fenster */
+#define VIEW3D_HEIGHT          260
+#define PICTURE_WIDTH           340             /* ... und auf dem Blatt (Punkte) */
+#define PICTURE_HEIGHT           210
 
 /* Druckblatt A4 in Punkt (1/72 Zoll) */
-#define PAGE_W          595
-#define PAGE_H          842
-#define PAGE_MARGIN     36
-#define BOOK_CUT        24              /* so viel Rand fehlt im Fenster */
-#define BOOK_W          (PAGE_W - 2 * BOOK_CUT)     /* Seite im Fenster */
-#define BOOK_H          (PAGE_H - 2 * BOOK_CUT)
-#define MAXPAGE         60              /* Seiten des Bastelhefts */
+/* Bastelheft: Druckblatt und Fensterfassung. BOOK_CUT ist der
+ * Rand, der im Fenster fehlt, damit die Seite kleiner als das
+ * Druckblatt bleibt; PAGE_MAX begrenzt die Seitenzahl. */
+#define PAGE_WIDTH          595
+#define PAGE_HEIGHT          842
+#define PAGE_MARGIN_POINTS     36
+#define BOOK_CUT            24              /* so viel Rand fehlt im Fenster */
+#define BOOK_WIDTH          (PAGE_WIDTH - 2 * BOOK_CUT)     /* Seite im Fenster */
+#define BOOK_HEIGHT          (PAGE_HEIGHT - 2 * BOOK_CUT)
+#define PAGE_MAX         60              /* Seiten des Bastelhefts */
 
 /* Linienstaerken in Punkten als 16.16-Zahl: 0x10000 waere 1 Punkt */
 #define HAIRLINE        0x4000          /* 1/4 Punkt: Moebel, Masse */
@@ -225,96 +236,104 @@
  *              Typen
  ***********************************************************************/
 
+/* Hinweis zu den Feldnamen in diesem Abschnitt: x und y (und
+ * x0/y0/x1/y1 bei Board) sind die ueblichen Koordinatennamen und
+ * werden in allen Programmteilen benutzt; sie bleiben kurz, weil
+ * jede Verwendung sie so anspricht. */
 /* ein Punkt oder Vektor auf dem Blatt, in Punkten (16.16) */
 typedef struct {
     WWFixedAsDWord x, y;
-} FPt;
+} FixedPoint;
 
 /* ein Brett, wie es auf dem Blatt liegt und zum Fangen gebraucht wird */
 typedef struct {
-    FPt  a, b;                          /* Anfang und Ende der Mittellinie */
-    FPt  u;                             /* Richtung a -> b, Laenge 1 */
-    WWFixedAsDWord len;                 /* Laenge */
-    WWFixedAsDWord th;                  /* Dicke */
+    FixedPoint  start, end;                          /* Anfang und Ende der Mittellinie */
+    FixedPoint  direction;                             /* Richtung start -> end, Laenge 1 */
+    WWFixedAsDWord length;                 /* Laenge */
+    WWFixedAsDWord thickness;                  /* Dicke */
 } Wall;
 
-/* ein Brett nach der Analyse, in Millimetern am Modell (gteil.goh).
+/* ein Brett nach AnalysePlan(), in Millimetern am Modell (gteil.goh).
  * x nach rechts, y nach unten wie auf dem Blatt */
 typedef struct {
     sdword x0, y0, x1, y1;              /* Mittellinie; x0 <= x1, bei
                                          * senkrechten y0 <= y1 */
-    word   th;                          /* Dicke */
-    byte   dir;                         /* BD_... */
-    byte   cls;                         /* BC_... */
-    sword  e0, e1;                      /* Zuschlag (+) oder Abzug (-) am
+    word   thickness;                   /* Dicke */
+    byte   directionKind;                         /* BOARD_... */
+    byte   boardClass;                  /* BOARD_CLASS_... */
+    sword  startAllowanceMm, endAllowanceMm;                      /* Zuschlag (+) oder Abzug (-) am
                                          * Anfang und Ende */
-    word   part;                        /* Nummer in parts[] */
+    word   partIndex;                        /* Nummer in parts[] */
 } Board;
-#define BD_HORIZ        0               /* waagrecht */
-#define BD_VERT         1               /* senkrecht */
-#define BD_SLANT        2               /* schraeg */
-#define BC_BASE         0               /* Bodenplatte */
-#define BC_OUTER        1               /* Aussenwand */
-#define BC_FLOOR        2               /* Zwischenboden */
-#define BC_INNER        3               /* Zwischenwand */
-#define BC_ROOF         4               /* Dach */
-#define NCLASS          5
+#define BOARD_HORIZONTAL        0               /* waagrecht */
+#define BOARD_VERTICAL         1               /* senkrecht */
+#define BOARD_SLANTED        2               /* schraeg */
+#define BOARD_CLASS_BASE         0               /* Bodenplatte */
+#define BOARD_CLASS_OUTER        1               /* Aussenwand */
+#define BOARD_CLASS_FLOOR        2               /* Zwischenboden */
+#define BOARD_CLASS_INNER        3               /* Zwischenwand */
+#define BOARD_CLASS_ROOF         4               /* Dach */
+#define BOARD_CLASS_COUNT          5
 
 /* gleiche Bretter werden zu einem Teil des Zuschnitts zusammengefasst */
 typedef struct {
-    byte   cls;                         /* BC_... */
-    word   len;                         /* Laenge in mm */
-    word   th;                          /* Dicke in mm */
-    word   n;                           /* Anzahl */
-    word   board;                       /* erstes Brett dieser Art */
-    word   opens;                       /* Zahl der Oeffnungen darin */
+    byte   boardClass;                  /* BOARD_CLASS_... */
+    word   length;                      /* Laenge in mm */
+    word   thickness;                   /* Dicke in mm */
+    word   count;                       /* Anzahl */
+    word   boardIndex;                  /* erstes Brett dieser Art */
+    word   openingCount;                       /* Zahl der Oeffnungen darin */
 } Part;
 
 /* eine Oeffnung in einem Brett */
 typedef struct {
-    sdword x, y;                        /* Mitte in mm */
-    word   len;                         /* Laenge laengs des Bretts in mm */
-    word   across;                      /* Breite in der Tiefe in mm */
-    byte   kind;                        /* DK_... */
-    word   board;                       /* Nummer in boards[], 0xffff = keins */
+    sdword centerXMm, centerYMm;        /* Mitte in mm */
+    word   length;                         /* Laenge laengs des Bretts in mm */
+    word   depthWidthMm;                      /* Breite in der Tiefe in mm */
+    byte   openingKind;                        /* DOOR_... */
+    word   boardIndex;                  /* Nummer in boards[], 0xffff = keins */
 } Opening;
 
 /* ein Moebel oder eine Lampe auf dem Blatt */
 typedef struct {
-    word   id;                          /* Nummer in syms[] */
-    sdword x, y;                        /* Mitte in mm */
-    sdword w, h;                        /* Breite und Hoehe in mm */
+    word   catalogId;                          /* Nummer in catalogPieces[] */
+    sdword centerXMm, centerYMm;        /* Mitte in mm */
+    sdword widthMm, heightMm;                        /* Breite und Hoehe in mm */
 } Piece;
 
+/* Die drei Felder red, green und blue sind die Farbanteile; die
+ * Reihenfolge und die Byte-Groessen dieser Struktur muessen genau
+ * dem entsprechen, was die GrObj-Bibliothek ablegt, sonst liest
+ * das Programm Marken und Farben an falscher Stelle. */
 /* Linienattribute eines Zeichenobjekts, wie sie die GrObj-Bibliothek
  * wirklich ablegt. In grobj.goh steht hinter dem Linienstil noch ein
  * Feld GOBLAE_drawMode, das es in der Bibliothek (grobj.def) nicht gibt;
  * alles danach waere um ein Byte verschoben. Deshalb die eigene Fassung. */
 typedef struct {
-    StyleSheetElementHeader LA_style;
-    byte           LA_r, LA_g, LA_b;    /* Farbe */
-    LineEnd        LA_end;              /* Linienende LE_... */
-    LineJoin       LA_join;
-    WWFixed        LA_width;            /* Linienstaerke in Punkten */
-    SystemDrawMask LA_mask;             /* Raster, SDM_0 = keine Linie */
-    LineStyle      LA_lineStyle;
-    WWFixed        LA_miter;            /* Gehrungsgrenze: traegt die Marke */
-    byte           LA_type;             /* GOLAET_BASE */
-    byte           LA_info;             /* Pfeilspitzen */
-    byte           LA_arrowAngle;
-    byte           LA_arrowLength;
-    word           LA_reserved;
-} GLineAttr;
+    StyleSheetElementHeader styleHeader;
+    byte           red, green, blue;    /* Farbe */
+    LineEnd        lineEnd;              /* Linienende LE_... */
+    LineJoin       lineJoin;
+    WWFixed        lineWidth;            /* Linienstaerke in Punkten */
+    SystemDrawMask drawMask;             /* Raster, SDM_0 = keine Linie */
+    LineStyle      lineStyle;
+    WWFixed        miterLimit;            /* Gehrungsgrenze: traegt die Marke */
+    byte           attrType;             /* GOLAET_BASE */
+    byte           arrowInfo;             /* Pfeilspitzen */
+    byte           arrowAngle;
+    byte           arrowLength;
+    word           reserved;
+} PlanLineAttr;
 
 /* Kopfblock (Map-Block) der Dokumentdatei */
 typedef struct {
-    VMBlockHandle  GMB_body;            /* Block mit Zeichenblatt, Attribut-
+    VMBlockHandle  mapBody;            /* Block mit Zeichenblatt, Attribut-
                                          * verwalter und Linealen */
-    dword          GMB_width;           /* Blattbreite in Punkten */
-    dword          GMB_height;          /* Blatthoehe in Punkten */
-    PageLayout     GMB_layout;          /* Papierart und Ausrichtung */
-    PCMarginParams GMB_margins;         /* Seitenraender */
-} GMapBlock;
+    dword          mapWidth;           /* Blattbreite in Punkten */
+    dword          mapHeight;          /* Blatthoehe in Punkten */
+    PageLayout     mapLayout;          /* Papierart und Ausrichtung */
+    PCMarginParams mapMargins;         /* Seitenraender */
+} PlanMapBlock;
 
 /***********************************************************************
  *              Klassen
@@ -329,6 +348,14 @@ typedef struct {
 @endc
 @endlib
 
+/* Zu den Nachrichten der Prozessklasse: GEN_ITEM_GROUP_APPLY_MSG
+ * und die anderen Klammer-Angaben sagen, welche Werte die
+ * Oberflaeche mit der Nachricht mitgibt (Auswahl, Feldwert).
+ * Die Namen dieser Werte (selection, value ...) stehen in den
+ * Definitionen der Oberklasse; die Methoden in gcmd.goh und den
+ * anderen Teilen benutzen sie genau so. Registerangaben wie
+ * cx:dx und bp bei MSG_GP_SYM_QUERY legen fest, in welchen
+ * Registern Liste und Zeilennummer ankommen. */
 /* Prozess: nimmt alle Befehle aus Menue und Leiste "Puppenstube" an */
 @class GProcessClass, GenProcessClass;
     @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_GP_SET_TOOL;
@@ -384,15 +411,15 @@ typedef struct {
 
 /* Zeichenblatt: GrObjBody mit unseren Werkzeugen. Massstaebe, Masse und
  * Farben stehen als Objektvariablen im Blatt und damit in der
- * Dokumentdatei (StoreBody und LoadBody in gcmd.goh). */
+ * Dokumentdatei (StoreBodySettings und LoadBodySettings in gcmd.goh). */
 @class GBodyClass, GrObjBodyClass;
-    @instance word GBI_scale = DEF_SCALE;       /* Zeichenmassstab */
-    @instance word GBI_doll = DEF_DOLL;         /* Puppenmassstab */
-    @instance word GBI_depth = DEF_DEPTH;       /* Tiefe des Hauses in mm */
-    @instance word GBI_back = DEF_BACK;         /* Dicke der Rueckwand in mm */
+    @instance word GBI_scale = DEFAULT_SCALE;       /* Zeichenmassstab */
+    @instance word GBI_doll = DEFAULT_DOLL_SCALE;         /* Puppenmassstab */
+    @instance word GBI_depth = DEFAULT_DEPTH_MM;       /* Tiefe des Hauses in mm */
+    @instance word GBI_back = DEFAULT_BACK_MM;         /* Dicke der Rueckwand in mm */
     @instance word GBI_mat = 0;                 /* Material, StrMaterial */
-    @instance word GBI_plateW = DEF_PLATEW;     /* Plattengroesse in mm */
-    @instance word GBI_plateH = DEF_PLATEH;
+    @instance word GBI_plateW = DEFAULT_PLATE_WIDTH_MM;     /* Plattengroesse in mm */
+    @instance word GBI_plateH = DEFAULT_PLATE_HEIGHT_MM;
     @instance word GBI_wallp = 0;               /* Farbe der Tapete */
     @instance word GBI_floor = 0;               /* Farbe des Fussbodens */
 @endc;
@@ -416,10 +443,12 @@ typedef struct {
 /* Steuerung fuer eine Werkzeuggruppe der Leiste "Puppenstube" (gctrl.goh) */
 @class GPlanControlClass, GenControlClass;
     @message void MSG_GPC_SHOW_TOOL(word tool = cx);    /* Knopf ein/aus */
-    @instance word GPCI_tool = T_NONE;          /* welches Werkzeug T_... */
+    @instance word GPCI_tool = TOOL_NONE;          /* welches Werkzeug TOOL_... */
     @default GI_states = @default | GS_ENABLED;
 @endc;
 
+/* neverSaved: Der Prozess selbst wird nie in einer Datei
+ * gespeichert; gespeichert werden nur die Dokumente. */
 @classdecl GProcessClass, neverSaved;
 @classdecl GDocumentClass;
 @classdecl GDisplayClass;
@@ -433,72 +462,91 @@ typedef struct {
 /***********************************************************************
  *              Globale Variablen (Prozess-Thread)
  ***********************************************************************/
-static optr  gBody    = NullOptr;       /* Zeichenblatt des aktiven Dokuments */
-static optr  undoLast = NullOptr;       /* letztes Objekt vor dem Schritt, siehe gobj.goh */
+static optr  activeBody    = NullOptr;       /* Zeichenblatt des aktiven Dokuments */
+static optr  undoLastObject = NullOptr;       /* letztes Objekt vor dem Schritt, siehe gobj.goh */
 
-/* Einstellungen des aktiven Dokuments (LoadBody, StoreBody) */
-static word  gScale   = DEF_SCALE;      /* Zeichenmassstab (5 = 1:5) */
-static word  dollScale = DEF_DOLL;      /* Puppenmassstab (12 = 1:12) */
-static word  depthMm  = DEF_DEPTH;      /* Tiefe des Hauses */
-static word  backMm   = DEF_BACK;       /* Dicke der Rueckwand */
-static word  matNo    = 0;              /* Material */
-static word  plateW   = DEF_PLATEW;     /* Plattengroesse */
-static word  plateH   = DEF_PLATEH;
-static word  wallpCol = 0;              /* Nummer in wallpRGB[] */
-static word  floorCol = 0;              /* Nummer in floorRGB[] */
+/* Einstellungen des aktiven Dokuments (LoadBodySettings, StoreBodySettings) */
+static word  activeScale   = DEFAULT_SCALE;      /* Zeichenmassstab (5 = 1:5) */
+static word  dollScaleDenominator = DEFAULT_DOLL_SCALE;      /* Puppenmassstab (12 = 1:12) */
+static word  houseDepthMm  = DEFAULT_DEPTH_MM;      /* Tiefe des Hauses */
+static word  backWallThicknessMm   = DEFAULT_BACK_MM;       /* Dicke der Rueckwand */
+static word  materialIndex    = 0;              /* Material */
+static word  plateWidthMm   = DEFAULT_PLATE_WIDTH_MM;     /* Plattengroesse */
+static word  plateHeightMm   = DEFAULT_PLATE_HEIGHT_MM;
+static word  wallpaperColorIndex = 0;              /* Nummer in wallpaperRgbTable[] */
+static word  floorColorIndex = 0;              /* Nummer in floorRgbTable[] */
 
-static word  curTool  = T_NONE;         /* unser Werkzeug T_... */
-static Boolean toolBusy = FALSE;        /* wir stellen gerade selbst um */
+static word  currentTool  = TOOL_NONE;         /* unser Werkzeug T_... */
+static Boolean toolSwitching = FALSE;        /* wir stellen gerade selbst um */
 
-static word  wallMm   = 6;              /* Dicke neuer Bretter in mm */
-static word  doorKind = DK_OPEN;        /* neue Oeffnungen ... */
-static word  doorCm   = 80;             /* ... Breite des Vorbilds in cm */
-static word  winSize  = 2;              /* Nummer in winCm[] (gtool.goh) */
-static word  roomName = 1;              /* Nummer in StrRooms */
-static word  lampId   = 58;             /* Elektrik: Nummer in syms[] */
-static word  snapMm   = 5;              /* Fangraster fuer Laengen */
-static word  gridMm   = 50;             /* sichtbares Gitter, 0 = keins */
-static word  opts     = OP_DEFAULT;
+/* Vorgaben fuer den naechsten Zug. Die Startwerte entsprechen den
+ * Vorgaben der Listen in gplan.goh (6 mm Brett, Durchgang 80 cm,
+ * Fenster Nummer 2, Zimmername Nummer 1, Lampe Nummer 58 im
+ * Katalog, Fangraster 5 mm, Gitter 50 mm); wer einen aendert,
+ * muss die Liste in gplan.goh mitziehen. */
+static word  wallThicknessMm   = 6;              /* Dicke neuer Bretter in mm */
+static word  chosenDoorKind = DOOR_OPEN;        /* neue Oeffnungen ... */
+static word  chosenDoorWidthCm   = 80;             /* ... Breite des Vorbilds in cm */
+static word  chosenWindowSizeIndex  = 2;              /* Nummer in windowSizesCm[] (gtool.goh) */
+static word  roomNameIndex = 1;              /* Nummer in StrRooms */
+static word  chosenLampId   = 58;             /* Elektrik: Nummer in catalogPieces[] */
+static word  snapGridMm   = 5;              /* Fangraster fuer Laengen */
+static word  visibleGridMm   = 50;             /* sichtbares Gitter, 0 = keins */
+static word  planOptions     = OPTION_DEFAULT;
 
-static word  symCat   = 0;              /* Katalog: Gruppe, Nummer ... */
-static word  symId    = 0;
-static word  symW     = 0;              /* ... Breite und Hoehe am Modell (mm) */
-static word  symH     = 0;
+static word  chosenCategory   = 0;              /* Katalog: Gruppe, Nummer ... */
+static word  chosenSymbolId    = 0;
+static word  chosenWidthMm     = 0;              /* ... Breite und Hoehe am Modell (mm) */
+static word  chosenHeightMm     = 0;
 
-static Wall  walls[MAXWALL];            /* Bretter des Blatts (CollectWalls) */
-static word  nWalls   = 0;
+/* Arbeitsfelder: walls[] sammelt die Bretter des Blatts zum
+ * Fangen, die vier Felder danach sind das Ergebnis von
+ * AnalysePlan() (Bretter, Zuschnitte, Oeffnungen, Stuecke). */
+static Wall  walls[WALL_MAX];            /* Bretter des Blatts (CollectWalls) */
+static word  wallCount   = 0;
 
-/* Ergebnis von Analyse() */
-static Board   boards[MAXWALL];
-static word    nBoards = 0;
-static Part    parts[MAXPART];
-static word    nParts = 0;
-static Opening opens[MAXOPEN];
-static word    nOpens = 0;
-static Piece   pieces[MAXPIECE];
-static word    nPieces = 0;
-static sdword  hX0, hY0, hX1, hY1;      /* Umriss des Hauses (Aussenkanten) */
-static sdword  hEave;                   /* y, ab dem das Haus voll breit ist */
-static Boolean hRoof;                   /* gibt es ein schraeges Dach? */
-static Boolean needAnalyse = TRUE;      /* boards[] ist nicht vollstaendig */
+/* Ergebnis von AnalysePlan() */
+static Board   boards[WALL_MAX];
+static word    boardCount = 0;
+static Part    parts[PART_MAX];
+static word    partCount = 0;
+static Opening opens[OPENING_MAX];
+static word    openingCount = 0;
+static Piece   pieces[PIECE_MAX];
+static word    pieceCount = 0;
+static sdword  houseMinXMm, houseMinYMm, houseMaxXMm, houseMaxYMm;      /* Umriss des Hauses (Aussenkanten) */
+static sdword  houseEaveYMm;                   /* y, ab dem das Haus voll breit ist */
+static Boolean houseHasSlantedRoof;                   /* gibt es ein schraeges Dach? */
+static Boolean analysisNeeded = TRUE;      /* boards[] ist nicht vollstaendig */
 
+/* 3D-Ansicht: Startwinkel und Neigung sind Erfahrungswerte fuer
+ * einen guten ersten Blick; Herkunft im Code nicht belegt. */
 /* 3D-Ansicht */
-static sword ang3     = 20;             /* Standort: + = von rechts */
-static word  tilt3    = 12;             /* Blick nach unten in Grad */
-static Boolean furn3  = TRUE;           /* Moebel zeigen */
+static sword viewAngle3d     = 20;             /* Standort: + = von rechts */
+static word  viewTilt3d    = 12;             /* Blick nach unten in Grad */
+static Boolean showFurniture3d  = TRUE;           /* Moebel zeigen */
 
-static FPt   lastEnd  = { 0, 0 };       /* Ende des letzten Bretts */
-static Boolean haveLast = FALSE;
+static FixedPoint   lastWallEnd  = { 0, 0 };       /* Ende des letzten Bretts */
+static Boolean haveLastWallEnd = FALSE;
 
+/* Die Parameter der Vorab-Erklaerungen heissen wie in den
+ * Definitionen, damit man sie dort wiederfindet. */
 /* Funktionen, die schon vor ihrer Datei gebraucht werden */
-static void LoadBody(void);                                     /* gcmd.goh */
-static void StoreBody(void);                                    /* gcmd.goh */
-static void SelectSymbol(word id, Boolean tool);                /* gcmd.goh */
-static void WireAll(void);                                      /* gstrom.goh */
+static void LoadBodySettings(void);                                     /* gcmd.goh */
+static void StoreBodySettings(void);                                    /* gcmd.goh */
+static void SelectSymbol(word catalogId, Boolean activateTool);                /* gcmd.goh */
+static void WireAllLamps(void);                                      /* gstrom.goh */
 
 /***********************************************************************
  *              Programmobjekt
  ***********************************************************************/
+/* Das Programmobjekt unten meldet sich bei GEOS an: welche
+ * Steuerungen zum Fenster gehoeren, welche ihre Einstellungen
+ * selbst laden (SELF_LOAD_OPTIONS) und wo die Hilfe liegt.
+ * Die lange Liste ist wichtig: Fehlt eine Steuerung dort, merkt
+ * sie sich ihre Einstellung zwischen zwei Starts nicht. Die
+ * Puppenstuben-Gruppen stehen am Ende der Liste; eine neue
+ * Gruppe muss hier und in gctrl.goh/gdraw.goh eingetragen werden. */
 @start AppResource;
 
 @object GenApplicationClass GApp = {
@@ -540,6 +588,9 @@ static void WireAll(void);                                      /* gstrom.goh */
         @GPWallControl, @GPRoomControl, @GPAreaControl, @GPDoorControl,
         @GPWindowControl, @GPSymbolControl, @GPDimControl,
         @GPLampControl, @GPActionControl;
+    /* Abschnitt in GEOS.INI, Drucksteuerung und Hilfedatei.
+     * Diese drei Texte sind gespeicherte bzw. dateibezogene Namen
+     * und duerfen sich nicht aendern. */
     ATTR_GEN_INIT_FILE_CATEGORY = "Puppenstube";
     ATTR_GEN_APPLICATION_PRINT_CONTROL = @GDPrintControl;
     ATTR_GEN_HELP_FILE = "Puppenstube Hilfe";
@@ -564,6 +615,11 @@ static void WireAll(void);                                      /* gstrom.goh */
  ***********************************************************************/
 @start Interface;
 
+/* Kinderliste des Hauptfensters in der Reihenfolge der Anzeige:
+ * erst die Menues (Datei bis Text, dazwischen das eigene Menue
+ * Puppenstube), dann die Leisten, die Mitte mit den Dokumenten,
+ * die Statuszeile und zuletzt die Steuerungen ohne eigenen Platz
+ * im Fenster sowie das Info-Fenster. */
 @object GenPrimaryClass GDPrimary = {
     GI_comp = @GDFileMenu, @GDEditControl, @GDViewControl, @GDOptionsMenu,
               @GPPlanMenu, @GDTransformMenu, @GDArrangeMenu, @GDAttrMenu,
@@ -582,6 +638,8 @@ static void WireAll(void);                                      /* gstrom.goh */
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
     HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
 }
+/* Die Prozentwerte sind die Startgroesse des Dokumentbereichs
+ * (Erfahrungswerte, Herkunft im Code nicht belegt). */
 @object GenDisplayGroupClass GDDisplayGroup = {
     HINT_DEFAULT_FOCUS;
     HINT_DEFAULT_TARGET;
@@ -590,20 +648,29 @@ static void WireAll(void);                                      /* gstrom.goh */
     HINT_DISPLAY_GROUP_FULL_SIZED_IF_TRANSPARENT_DOC_CTRL_MODE;
 }
 
+/* GIA_MODAL heisst: Solange das Info-Fenster offen ist, geht es
+ * nur dort weiter. GIA_NOT_USER_INITIATABLE: Es oeffnet sich nur
+ * ueber den Info-Menuepunkt, nicht von selbst. Der OK-Knopf traegt
+ * @VMO_CANCEL, darum schliesst auch ESC das Fenster. */
 /* Info-Fenster wie bei Rechner, Klavier und Notensatz */
 @object GenInteractionClass GDAboutDialog = {
     GI_visMoniker = "Info \237ber Puppenstube";
     GI_comp = @GDAbout1, @GDAbout2, @GDAboutLogo, @GDAbout4, @GDAbout5,
-              @GDAboutOK;
+              @GDAbout6, @GDAboutOK;
     GII_visibility = GIV_DIALOG;
     GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
     HINT_CENTER_CHILDREN_HORIZONTALLY;
 }
 @object GenGlyphClass GDAbout1 = { GI_visMoniker = "Puppenstube"; }
-@object GenGlyphClass GDAbout2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass GDAbout2 = { GI_visMoniker = "Version 1.0.4"; }
 @object GenGlyphClass GDAboutLogo = { GI_visMoniker = list { @MAboutLogo }; }
 @object GenGlyphClass GDAbout4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass GDAbout5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* KI-Zeile (Johannes, 28.12.2026): ehrlich sagen, dass das
+ * Programm mit Hilfe von KI entstanden ist. Sie steht als
+ * letzte Zeile vor dem OK-Knopf; uebrige Info und Logo
+ * bleiben unveraendert, ESC/OK schliessen wie bisher. */
+@object GenGlyphClass GDAbout6 = { GI_visMoniker = "Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)"; }
 @object GenTriggerClass GDAboutOK = {
     GI_visMoniker = @VMO_CANCEL, "OK";
     GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
@@ -621,6 +688,10 @@ static void WireAll(void);                                      /* gstrom.goh */
  ***********************************************************************/
 @start DocGroupUI;
 
+/* Die Dokumentgruppe verbindet Vorlage, Fenster und Ansicht und
+ * nennt die Fassung des Dokumentformats (PROTO_MAJOR/MINOR oben).
+ * GDGA_VM_FILE_CONTAINS_OBJECTS: Die Zeichenobjekte stehen in der
+ * Dokumentdatei selbst; GDGA_LARGE_CONTENT: grosse Koordinaten. */
 @object GenDocumentGroupClass GDDocGroup = {
     GDGI_untitledName = "Neue Puppenstube";
     GDGI_genDocument = @GDocTemplate;
@@ -644,6 +715,11 @@ static void WireAll(void);                                      /* gstrom.goh */
  *              Vorlagen, die fuer jedes Dokument verdoppelt werden
  ***********************************************************************/
 
+/* Die drei Vorlagen-Bloecke danach werden fuer jedes Dokument
+ * verdoppelt: Dokumentobjekt mit Lineal-Inhalten, Fenster mit
+ * Ansichten, und der Block in der Datei mit Blatt und Linealen.
+ * Darum darf in ihnen kein Stand eines bestimmten Dokuments
+ * stehen; den bringt erst das Oeffnen (gdoc.goh). */
 /* 1. Dokumentobjekt und Inhalt der beiden Lineale */
 @start DocTempUI;
 
@@ -651,8 +727,11 @@ static void WireAll(void);                                      /* gstrom.goh */
     GI_states = @default & ~GS_USABLE;  /* die Dokumentgruppe schaltet es ein */
 }
 
+/* Die Lineal-Inhalte ordnen ihre Kinder selbst
+ * (VCGA_CUSTOM_MANAGE_CHILDREN) und bekommen die Lineale beim
+ * Oeffnen eingehangen; VA_MANAGED fehlt aus demselben Grund. */
 @object RulerContentClass GHorizContent = {
-    VI_bounds = { 0, 0, DEF_WIDTH, RULER_SIZE };
+    VI_bounds = { 0, 0, DEFAULT_WIDTH, RULER_SIZE };
     VI_attrs = @default & ~VA_MANAGED;
     VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
     VCI_geoAttrs = @default | VCGA_CUSTOM_MANAGE_CHILDREN;
@@ -660,7 +739,7 @@ static void WireAll(void);                                      /* gstrom.goh */
                  VCNA_WINDOW_COORDINATE_MOUSE_EVENTS;
 }
 @object RulerContentClass GVertContent = {
-    VI_bounds = { 0, 0, RULER_SIZE, DEF_HEIGHT };
+    VI_bounds = { 0, 0, RULER_SIZE, DEFAULT_HEIGHT };
     VI_attrs = @default & ~VA_MANAGED;
     VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
     VCI_geoAttrs = @default | VCGA_CUSTOM_MANAGE_CHILDREN;
@@ -673,6 +752,9 @@ static void WireAll(void);                                      /* gstrom.goh */
 /* 2. Fenster mit Linealen und Zeichenblatt (UI-Thread) */
 @start DispTempUI;
 
+/* 80 Prozent des Hauptfensters als Startgroesse (Erfahrungswert,
+ * Herkunft im Code nicht belegt); das Fenster ist nicht
+ * verkleinerbar (ATTR_GEN_DISPLAY_NOT_MINIMIZABLE). */
 @object GDisplayClass GDispTemplate = {
     GI_states = @default & ~GS_USABLE;  /* wird erst im Fenster eingeschaltet */
     GI_comp = @GViewGroup;
@@ -700,6 +782,9 @@ static void WireAll(void);                                      /* gstrom.goh */
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
     HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
 }
+/* Die drei Ansichten des Fensters: Ecke, waagrechtes und
+ * senkrechtes Lineal und das Blatt. Die Link-Angaben koppeln die
+ * Lineale ans Blatt, damit sie beim Rollen mitlaufen. */
 /* leere Ecke zwischen den Linealen */
 @object GenViewClass GCornerView = {
     GI_attrs = @default & ~GA_TARGETABLE;
@@ -710,16 +795,20 @@ static void WireAll(void);                                      /* gstrom.goh */
     HINT_FIXED_SIZE = { SST_PIXELS | RULER_SIZE, SST_PIXELS | RULER_SIZE, 0 };
 }
 @object RulerViewClass GHorizView = {
-    GVI_docBounds = { 0, 0, DEF_WIDTH, RULER_SIZE };
+    GVI_docBounds = { 0, 0, DEFAULT_WIDTH, RULER_SIZE };
     GVI_vertLink = @GMainView;
     HINT_FIXED_SIZE = { 0, SST_PIXELS | RULER_SIZE, 0 };
 }
 @object RulerViewClass GVertView = {
-    GVI_docBounds = { 0, 0, RULER_SIZE, DEF_HEIGHT };
+    GVI_docBounds = { 0, 0, RULER_SIZE, DEFAULT_HEIGHT };
     GVI_horizLink = @GMainView;
     RVI_attrs = @default & ~RVA_HORIZONTAL;
     HINT_FIXED_SIZE = { SST_PIXELS | RULER_SIZE, 0, 0 };
 }
+/* GVI_increment ist der Rollschritt der Scrollbalken in Punkten
+ * (Erfahrungswert, Herkunft im Code nicht belegt). Die Ansicht
+ * ist Ziel und Fokus-Vorgabe, damit Tasten und Befehle ohne
+ * vorheriges Anklicken beim Blatt ankommen. */
 /* das Blatt selbst */
 @object GenViewClass GMainView = {
     GI_attrs = @default | GA_TARGETABLE;
@@ -728,7 +817,7 @@ static void WireAll(void);                                      /* gstrom.goh */
     GVI_horizAttrs = @default | GVDA_SCROLLABLE | GVDA_NO_LARGER_THAN_CONTENT;
     GVI_vertAttrs = @default | GVDA_SCROLLABLE | GVDA_NO_LARGER_THAN_CONTENT;
     GVI_increment = { 40, 40 };
-    GVI_docBounds = { 0, 0, DEF_WIDTH, DEF_HEIGHT };
+    GVI_docBounds = { 0, 0, DEFAULT_WIDTH, DEFAULT_HEIGHT };
     GVI_horizLink = @GVertView;
     GVI_vertLink = @GHorizView;
     HINT_DEFAULT_TARGET;
@@ -740,8 +829,10 @@ static void WireAll(void);                                      /* gstrom.goh */
 /* 3. Zeichenblatt, Attributverwalter und Lineale: stehen in der Datei */
 @start BodyTempUI, notDetachable;
 
+/* Das Blatt kennt seinen Attributverwalter und sein Lineal; der
+ * Verwalter kennt umgekehrt das Blatt (Liste darunter). */
 @object GBodyClass GBodyTemplate = {
-    GBI_bounds = { 0, 0, DEF_WIDTH, DEF_HEIGHT };
+    GBI_bounds = { 0, 0, DEFAULT_WIDTH, DEFAULT_HEIGHT };
     GBI_goam = @GGoamTemplate;
     GBI_ruler = @GHorizRuler;
 }
@@ -750,9 +841,14 @@ static void WireAll(void);                                      /* gstrom.goh */
 }
 @chunkArray optr GGoamBodyList = { @GBodyTemplate };
 
+/* Das waagrechte Lineal ist das fuehrende (VRA_MASTER): Es fuehrt
+ * Gitter, Hilfslinien und Einheit, das senkrechte folgt ihm
+ * (VRI_slave). Einheit ist Zentimeter, gefangen wird an den
+ * Hilfslinien. Der Gitterwert ist 1 cm in Punkten als Festkomma-
+ * zahl; die Zerlegung steht im Kommentar an der Zeile. */
 /* waagrechtes Lineal: fuehrt Gitter, Hilfslinien und Einheit */
 @object VisRulerClass GHorizRuler = {
-    VI_bounds = { 0, 0, DEF_WIDTH, RULER_SIZE };
+    VI_bounds = { 0, 0, DEFAULT_WIDTH, RULER_SIZE };
     VI_attrs = @default & ~VA_MANAGED;
     VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
     VRI_rulerAttrs = VRA_HORIZONTAL | VRA_MASTER | VRA_SHOW_MOUSE |
@@ -763,7 +859,7 @@ static void WireAll(void);                                      /* gstrom.goh */
     VRI_slave = @GVertRuler;
 }
 @object VisRulerClass GVertRuler = {
-    VI_bounds = { 0, 0, RULER_SIZE, DEF_HEIGHT };
+    VI_bounds = { 0, 0, RULER_SIZE, DEFAULT_HEIGHT };
     VI_attrs = @default & ~VA_MANAGED;
     VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
     VRI_rulerAttrs = VRA_SHOW_MOUSE | VRA_SHOW_GUIDES;
@@ -773,6 +869,12 @@ static void WireAll(void);                                      /* gstrom.goh */
 
 @end BodyTempUI;
 
+/* Reihenfolge der Programmteile: erst die Oberflaeche (gdraw und
+ * gplan stehen weiter oben, weil das Hauptfenster ihre Objekte
+ * nennt), dann Dokument und Rechenhelfer, dann die Werkzeuge und
+ * Befehle, zuletzt die Auswertungen und die Werkzeuggruppen.
+ * Ein Teil darf nur benutzen, was vor ihm steht oder oben vorab
+ * erklaert ist. */
 /***********************************************************************
  *              Programmteile
  ***********************************************************************/

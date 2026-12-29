@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gbau.goh  -  "Haus nach Mass" und "Beispielhaus"
  *
  *  Beide setzen gewoehnliche Bretter, Oeffnungen und Moebel ein, so als
@@ -14,47 +14,53 @@
 
 #pragma code_seg("HouseCode")
 
-#define ROOF_GABLE  0           /* Satteldach */
+#define ROOF_GABLED  0           /* Satteldach */
 #define ROOF_FLAT   1           /* Flachdach */
 #define ROOF_NONE   2           /* oben offen */
 
 /* ein Haus; Nullpunkt links unten an der Mitte der Bodenplatte, y nach
  * oben, alles in Millimetern am Modell */
 typedef struct {
-    word width;                 /* ganze Breite, aussen */
-    word clear;                 /* lichte Hoehe eines Geschosses */
-    word floors, rooms;         /* Geschosse, Zimmer je Geschoss */
-    word roof;                  /* ROOF_... */
-    word rise;                  /* Hoehe des Dachs */
-    FPt  org;                   /* Nullpunkt auf dem Blatt */
-} House;
+    word widthMm;                 /* ganze Breite, aussen */
+    word clearHeightMm;                 /* lichte Hoehe eines Geschosses */
+    word floorCount, roomsPerFloor;         /* Geschosse, Zimmer je Geschoss */
+    word roofKind;                  /* ROOF_... */
+    word roofRiseMm;                  /* Hoehe des Dachs */
+    FixedPoint  origin;                   /* Nullpunkt auf dem Blatt */
+} HousePlan;
 
-static House hs;
+static HousePlan housePlan;
 
-/* Punkt des Hauses auf dem Blatt */
+/* Punkt des Hauses auf dem Blatt: Hauskoordinaten (houseXMm nach
+ * rechts, houseYMm nach oben, Millimeter am Modell) werden vom
+ * Nullpunkt aus in Blattpunkte umgerechnet; y wird abgezogen, weil
+ * es auf dem Blatt nach unten waechst. */
 static void
-HousePt(FPt *p, sdword x, sdword y)
+HousePoint(FixedPoint *point, sdword houseXMm, sdword houseYMm)
 {
-    p->x = hs.org.x + PtFromMm(x);
-    p->y = hs.org.y - PtFromMm(y);
+    point->x = housePlan.origin.x + PointsFromMm(houseXMm);
+    point->y = housePlan.origin.y - PointsFromMm(houseYMm);
 }
 
-/* ein Brett von Mitte zu Mitte */
+/* Ein Brett von Mitte zu Mitte einsetzen, mit der eingestellten
+ * Brettdicke wallThicknessMm. Anfang und Ende sind Hauskoordinaten
+ * in Millimetern. */
 static void
-HouseBoard(sdword x0, sdword y0, sdword x1, sdword y1)
+HouseBoard(sdword startXMm, sdword startYMm, sdword endXMm, sdword endYMm)
 {
-    FPt a, b;
+    FixedPoint startPoint, endPoint;
 
-    HousePt(&a, x0, y0);
-    HousePt(&b, x1, y1);
-    AddWall(&a, &b, wallMm);
+    HousePoint(&startPoint, startXMm, startYMm);
+    HousePoint(&endPoint, endXMm, endYMm);
+    AddWallShape(&startPoint, &endPoint, wallThicknessMm);
 }
 
-/* Hoehe der Mitte von Boden k (0 = Bodenplatte) */
+/* Hoehe der Mitte von Boden floorIndex (0 = Bodenplatte) in
+ * Millimetern: je Geschoss lichte Hoehe plus eine Brettdicke. */
 static sdword
-FloorY(word k)
+FloorYMm(word floorIndex)
 {
-    return (sdword) k * (hs.clear + wallMm);
+    return (sdword) floorIndex * (housePlan.clearHeightMm + wallThicknessMm);
 }
 
 /***********************************************************************
@@ -67,185 +73,225 @@ FloorY(word k)
 static void
 PlaceHouse(void)
 {
-    static const byte sc[] = { 1, 2, 4, 5, 8, 10 };
-    word   i, w, h;
-    sdword total = FloorY(hs.floors) + hs.rise;
+    static const byte scaleChoices[] = { 1, 2, 4, 5, 8, 10 };
+    word   i, sheetWidthPoints, sheetHeightPoints;
+    sdword totalHeightMm = FloorYMm(housePlan.floorCount) + housePlan.roofRiseMm;
 
-    ObjLockObjBlock(OptrToHandle(gBody));
-    w = (word) ((GrObjBodyInstance *) ObjDerefVis(gBody))->GBI_bounds.RD_right;
-    h = (word) ((GrObjBodyInstance *) ObjDerefVis(gBody))->GBI_bounds.RD_bottom;
-    MemUnlock(OptrToHandle(gBody));
-    if (!FirstChild(gBody, FALSE)) {
-        for (i = 0; i < sizeof(sc); i++) {
-            gScale = sc[i];
+    /* Blattgroesse in Punkten lesen; der Block wird nur fuer die
+     * beiden Grenzen gesperrt. */
+    ObjLockObjBlock(OptrToHandle(activeBody));
+    sheetWidthPoints = (word) ((GrObjBodyInstance *) ObjDerefVis(activeBody))->GBI_bounds.RD_right;
+    sheetHeightPoints = (word) ((GrObjBodyInstance *) ObjDerefVis(activeBody))->GBI_bounds.RD_bottom;
+    MemUnlock(OptrToHandle(activeBody));
+    if (!FirstChildObject(activeBody, FALSE)) {
+        for (i = 0; i < sizeof(scaleChoices); i++) {
+            activeScale = scaleChoices[i];
+            /* scaleChoices sind die angebotenen Zeichenmassstaebe
+             * von gross nach klein; genommen wird der erste, bei dem
+             * Hausbreite plus 40 mm Papier (2 cm Rand je Seite) und
+             * Hoehe plus 30 mm in Punkten aufs Blatt passen. 283/100
+             * ist der gerundete Faktor Papier-mm zu Punkten. Findet
+             * sich keiner, bleibt der kleinste Massstab stehen. */
             /* 1 mm Papier = 2,83 Punkt; rundherum etwa 2 cm frei */
-            if (((sdword) hs.width / gScale + 40) * 283 / 100 <= w &&
-                (total / gScale + 30) * 283 / 100 <= h) break;
+            if (((sdword) housePlan.widthMm / activeScale + 40) * 283 / 100 <= sheetWidthPoints &&
+                (totalHeightMm / activeScale + 30) * 283 / 100 <= sheetHeightPoints) break;
         }
-        StoreBody();
+        StoreBodySettings();
     }
-    hs.org.x = MakeWWFixed(w / 2) - PtFromMm((hs.width - wallMm) / 2);
-    hs.org.y = MakeWWFixed(h / 2) + PtFromMm(total / 2);
+    /* Nullpunkt so legen, dass Hausmitte und Blattmitte zusammen-
+     * fallen: links die halbe Breite ohne eine Brettdicke, weil der
+     * Nullpunkt auf der Mitte der linken Wand liegt, unten die
+     * halbe Gesamthoehe. */
+    housePlan.origin.x = MakeWWFixed(sheetWidthPoints / 2) - PointsFromMm((housePlan.widthMm - wallThicknessMm) / 2);
+    housePlan.origin.y = MakeWWFixed(sheetHeightPoints / 2) + PointsFromMm(totalHeightMm / 2);
 }
 
 /***********************************************************************
  *              BuildHouse
  ***********************************************************************
- * ZWECK:       Bretter und Zimmernamen nach hs einsetzen.
+ * ZWECK:       Bretter und Zimmernamen nach housePlan einsetzen.
  ***********************************************************************/
 static void
 BuildHouse(void)
 {
     /* Zimmer der Reihe nach, Nummern in StrRooms */
-    static const byte names[] = { 2, 1, 4, 5, 6, 8, 3, 7, 12, 11, 10, 13 };
-    word   k, i, n, keep = roomName;
-    sdword r = hs.width - wallMm, y, step;      /* r = Mitte rechte Wand */
-    FPt    p;
+    static const byte roomNameIndices[] = { 2, 1, 4, 5, 6, 8, 3, 7, 12, 11, 10, 13 };
+    word   floorIndex, roomIndex, floorBoardCount, keepCount = roomNameIndex;
+    sdword rightWallCenterXMm = housePlan.widthMm - wallThicknessMm, topFloorYMm, roomWidthMm;
+    FixedPoint    labelPoint;
 
+    /* roomNameIndices sind Nummern in StrRooms in der Reihenfolge
+     * der Zimmer; eine Herkunft dieser Reihenfolge ist im Code
+     * nicht dokumentiert. keepCount merkt den bisherigen Namens-
+     * zaehler, damit das Haus ihn nicht verstellt. */
     /* Boeden; der oberste ist die Decke oder das Flachdach */
-    n = hs.floors + ((hs.roof == ROOF_NONE) ? 0 : 1);
-    for (k = 0; k < n; k++) HouseBoard(0, FloorY(k), r, FloorY(k));
+    floorBoardCount = housePlan.floorCount + ((housePlan.roofKind == ROOF_NONE) ? 0 : 1);
+    for (floorIndex = 0; floorIndex < floorBoardCount; floorIndex++) HouseBoard(0, FloorYMm(floorIndex), rightWallCenterXMm, FloorYMm(floorIndex));
     /* Aussenwaende in einem Stueck */
-    y = FloorY(hs.floors);
-    HouseBoard(0, 0, 0, y);
-    HouseBoard(r, 0, r, y);
+    topFloorYMm = FloorYMm(housePlan.floorCount);
+    HouseBoard(0, 0, 0, topFloorYMm);
+    HouseBoard(rightWallCenterXMm, 0, rightWallCenterXMm, topFloorYMm);
     /* Zwischenwaende und Namen */
-    step = r / hs.rooms;
-    for (k = 0; k < hs.floors; k++) {
-        for (i = 0; i < hs.rooms; i++) {
-            if (i) HouseBoard(step * i, FloorY(k), step * i, FloorY(k + 1));
-            if (!(opts & OP_ROOMLABEL)) continue;
-            roomName = names[(k * hs.rooms + i) % sizeof(names)];
+    roomWidthMm = rightWallCenterXMm / housePlan.roomsPerFloor;
+    for (floorIndex = 0; floorIndex < housePlan.floorCount; floorIndex++) {
+        for (roomIndex = 0; roomIndex < housePlan.roomsPerFloor; roomIndex++) {
+            if (roomIndex) HouseBoard(roomWidthMm * roomIndex, FloorYMm(floorIndex), roomWidthMm * roomIndex, FloorYMm(floorIndex + 1));
+            if (!(planOptions & OPTION_ROOM_LABEL)) continue;
+            roomNameIndex = roomNameIndices[(floorIndex * housePlan.roomsPerFloor + roomIndex) % sizeof(roomNameIndices)];
+            /* Beschriftung ein Viertel der Zimmerbreite plus 5 mm
+             * von links und an der Deckenunterkante; die 5 mm sind
+             * ein Layoutwert ohne dokumentierte Herkunft. */
             /* etwas links der Mitte: dort haengt spaeter die Lampe */
-            HousePt(&p, step * i + step / 4 + 5, FloorY(k + 1) - wallMm / 2);
-            AddRoomLabel(p.x, p.y, step - wallMm, hs.clear);
+            HousePoint(&labelPoint, roomWidthMm * roomIndex + roomWidthMm / 4 + 5, FloorYMm(floorIndex + 1) - wallThicknessMm / 2);
+            AddRoomLabel(labelPoint.x, labelPoint.y, roomWidthMm - wallThicknessMm, housePlan.clearHeightMm);
         }
     }
-    roomName = keep;
-    if (hs.roof == ROOF_GABLE) {
-        HouseBoard(0, y, r / 2, y + hs.rise);
-        HouseBoard(r / 2, y + hs.rise, r, y);
+    roomNameIndex = keepCount;
+    if (housePlan.roofKind == ROOF_GABLED) {
+        HouseBoard(0, topFloorYMm, rightWallCenterXMm / 2, topFloorYMm + housePlan.roofRiseMm);
+        HouseBoard(rightWallCenterXMm / 2, topFloorYMm + housePlan.roofRiseMm, rightWallCenterXMm, topFloorYMm);
     }
 }
 
 /* Knopf "Haus einsetzen" */
+/* Knopf Haus einsetzen: Werte aus dem Dialog lesen (Breite und
+ * lichte Hoehe stehen dort in cm, darum mal 10; der Ganzteil der
+ * 16.16-Zahl ist dialogValue >> 16), Dachhoehe bei Satteldach als
+ * zwei Fuenftel der Breite ansetzen (Entwurfswert, Herkunft nicht
+ * dokumentiert), Haus platzieren und als einen Rueckgaengig-
+ * Schritt einsetzen. Danach Markierung aufheben und Oberflaeche
+ * abgleichen. */
 @method GProcessClass, MSG_GP_HOUSE_APPLY
 {
-    sdword v;
+    sdword dialogValue;
 
-    if (!gBody) return;
-    LoadBody();
-    v = @call GPHWidth::MSG_GEN_VALUE_GET_VALUE();
-    hs.width = (word) (v >> 16) * 10;
-    v = @call GPHClear::MSG_GEN_VALUE_GET_VALUE();
-    hs.clear = (word) (v >> 16) * 10;
-    v = @call GPHFloors::MSG_GEN_VALUE_GET_VALUE();
-    hs.floors = (word) (v >> 16);
-    v = @call GPHRooms::MSG_GEN_VALUE_GET_VALUE();
-    hs.rooms = (word) (v >> 16);
-    hs.roof = @call GPHRoof::MSG_GEN_ITEM_GROUP_GET_SELECTION();
-    hs.rise = (hs.roof == ROOF_GABLE) ? hs.width * 2 / 5 : 0;
+    if (!activeBody) return;
+    LoadBodySettings();
+    dialogValue = @call GPHWidth::MSG_GEN_VALUE_GET_VALUE();
+    housePlan.widthMm = (word) (dialogValue >> 16) * 10;
+    dialogValue = @call GPHClear::MSG_GEN_VALUE_GET_VALUE();
+    housePlan.clearHeightMm = (word) (dialogValue >> 16) * 10;
+    dialogValue = @call GPHFloors::MSG_GEN_VALUE_GET_VALUE();
+    housePlan.floorCount = (word) (dialogValue >> 16);
+    dialogValue = @call GPHRooms::MSG_GEN_VALUE_GET_VALUE();
+    housePlan.roomsPerFloor = (word) (dialogValue >> 16);
+    housePlan.roofKind = @call GPHRoof::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    housePlan.roofRiseMm = (housePlan.roofKind == ROOF_GABLED) ? housePlan.widthMm * 2 / 5 : 0;
     PlaceHouse();
-    UndoBegin(@UndoHouse);
-    MakeBegin();
-    Deselect();
+    BeginUndoChain(@UndoHouse);
+    BeginMakeGroup();
+    DeselectAllShapes();
     BuildHouse();
-    MakeEnd();
-    UndoEnd();
-    Deselect();
-    @call gBody::MSG_GB_INVALIDATE();
+    EndMakeGroup();
+    EndUndoChain();
+    DeselectAllShapes();
+    @call activeBody::MSG_GB_INVALIDATE();
     @send process::MSG_GP_SYNC_UI();
 }
 
 /***********************************************************************
  *              Beispielhaus
  ***********************************************************************/
-/* Moebel einsetzen: Mitte bei x, Boden k; up = Abstand der Unterkante vom
- * Boden, bei Deckenlampen von der Decke */
+/* Moebel einsetzen: Mitte bei centerXMm, Boden floorIndex;
+ * heightOffsetMm ist der Abstand der Unterkante vom Boden, bei
+ * Deckenlampen der Abstand der Oberkante von der Decke. Die
+ * Mittenhoehe centerYMm rechnet halbe Brettdicke und halbe
+ * Stueckhoehe dazu beziehungsweise davon ab. */
 static void
-Furnish(word id, sdword x, word k, sdword up)
+FurnishSampleHouse(word catalogId, sdword centerXMm, word floorIndex, sdword heightOffsetMm)
 {
-    word w, h, d;
-    FPt  p;
-    sdword y;
+    word widthMm, heightMm, depthMm;
+    FixedPoint  sheetPoint;
+    sdword centerYMm;
 
-    SymSize(id, &w, &h, &d);
-    if (syms[id].place == P_CEIL) y = FloorY(k + 1) - wallMm / 2 - h / 2 - up;
-    else                          y = FloorY(k) + wallMm / 2 + h / 2 + up;
-    HousePt(&p, x, y);
-    InsertSymbol(id, &p, w, h);
+    CatalogPieceSize(catalogId, &widthMm, &heightMm, &depthMm);
+    if (catalogPieces[catalogId].placeKind == PLACE_CEILING) centerYMm = FloorYMm(floorIndex + 1) - wallThicknessMm / 2 - heightMm / 2 - heightOffsetMm;
+    else                          centerYMm = FloorYMm(floorIndex) + wallThicknessMm / 2 + heightMm / 2 + heightOffsetMm;
+    HousePoint(&sheetPoint, centerXMm, centerYMm);
+    InsertCatalogPiece(catalogId, &sheetPoint, widthMm, heightMm);
 }
 
-/* Oeffnung an einem Punkt des Hauses */
+/* Oeffnung an einem Punkt des Hauses einsetzen, wenn dort ein
+ * passendes Brett liegt; sonst geschieht still nichts. toolIndex
+ * ist TOOL_DOOR oder TOOL_WINDOW, die Lage Hauskoordinaten. */
 static void
-HouseOpening(word tool, sdword x, sdword y)
+HouseOpening(word toolIndex, sdword houseXMm, sdword houseYMm)
 {
-    FPt p;
+    FixedPoint sheetPoint;
 
-    HousePt(&p, x, y);
-    if (FindOpening(&p, tool)) AddOpening();
+    HousePoint(&sheetPoint, houseXMm, houseYMm);
+    if (FindOpeningAtPoint(&sheetPoint, toolIndex)) AddOpeningShape();
 }
 
 typedef struct {
-    byte id;                    /* Stueck */
-    byte floor;                 /* Geschoss */
-    word x, up;                 /* mm bei einem Haus von 80 cm im Massstab 1:12 */
-} Item;
+    byte catalogId;                    /* Stueck */
+    byte floorIndex;                 /* Geschoss */
+    word positionXMm, heightOffsetMm;                 /* mm bei einem Haus von 80 cm im Massstab 1:12 */
+} SampleItem;
 
 /* Menue "Beispielhaus einsetzen": zwei Geschosse mit Dachboden, 80 cm
  * breit, im Massstab 1:12, eingerichtet und beleuchtet */
+/* Beispielhaus einsetzen: feste Hausmasse und Einrichtungsliste
+ * unten sind Entwurfswerte dieses Beispiels (80 cm breit, 1:12);
+ * eine Herkunft der Einzelwerte ist im Code nicht dokumentiert
+ * und sie gehoeren zum Beispiel, nicht zur Logik. Puppenmassstab,
+ * Brettdicke und Tuerbreite werden vorher gemerkt und danach
+ * zurueckgesetzt, nur der Puppenmassstab bleibt als Dokument-
+ * einstellung 1:12 stehen. Alles ist ein Rueckgaengig-Schritt. */
 @method GProcessClass, MSG_GP_SAMPLE
 {
-    static const Item items[] = {
+    static const SampleItem items[] = {
         /* Kueche */
-        { SYM_HERD, 0, 34, 0 }, { SYM_SINK, 0, 104, 0 }, { SYM_COLD, 0, 174, 0 },
-        { SYM_WINDOW, 0, 104, 92 }, { SYM_TABLE, 0, 262, 0 }, { SYM_CHAIR, 0, 342, 0 },
-        { SYM_CEILLAMP, 0, 262, 0 }, { SYM_PLATES, 0, 262, 112 },
+        { CATALOG_HERD, 0, 34, 0 }, { CATALOG_SINK, 0, 104, 0 }, { CATALOG_COLD, 0, 174, 0 },
+        { CATALOG_WINDOW, 0, 104, 92 }, { CATALOG_TABLE, 0, 262, 0 }, { CATALOG_CHAIR, 0, 342, 0 },
+        { CATALOG_CEILLAMP, 0, 262, 0 }, { CATALOG_PLATES, 0, 262, 112 },
         /* Wohnzimmer */
-        { SYM_SOFA, 0, 486, 0 }, { SYM_PICTURE, 0, 456, 92 }, { SYM_CHANDELIER, 0, 540, 0 },
-        { SYM_FLOORLAMP, 0, 588, 0 }, { SYM_FIREPLACE, 0, 660, 0 }, { SYM_FIRE, 0, 660, 2 },
-        { SYM_BOOKS, 0, 751, 0 }, { SYM_WOMAN, 0, 420, 0 }, { SYM_DOG, 0, 576, 0 },
+        { CATALOG_SOFA, 0, 486, 0 }, { CATALOG_PICTURE, 0, 456, 92 }, { CATALOG_CHANDELIER, 0, 540, 0 },
+        { CATALOG_FLOORLAMP, 0, 588, 0 }, { CATALOG_FIREPLACE, 0, 660, 0 }, { CATALOG_FIRE, 0, 660, 2 },
+        { CATALOG_BOOKS, 0, 751, 0 }, { CATALOG_WOMAN, 0, 420, 0 }, { CATALOG_DOG, 0, 576, 0 },
         /* Schlafzimmer */
-        { SYM_DOUBLE, 1, 92, 0 }, { SYM_NIGHT, 1, 200, 0 }, { SYM_TABLELAMP, 1, 200, 46 },
-        { SYM_WARDROBE, 1, 288, 0 }, { SYM_WINDOW, 1, 110, 92 }, { SYM_MAN, 1, 372, 0 },
+        { CATALOG_DOUBLE, 1, 92, 0 }, { CATALOG_NIGHT, 1, 200, 0 }, { CATALOG_TABLELAMP, 1, 200, 46 },
+        { CATALOG_WARDROBE, 1, 288, 0 }, { CATALOG_WINDOW, 1, 110, 92 }, { CATALOG_MAN, 1, 372, 0 },
         /* Kinderzimmer */
-        { SYM_BED, 1, 492, 0 }, { SYM_TOYBOX, 1, 622, 0 }, { SYM_HORSE, 1, 724, 0 },
-        { SYM_WINDOW, 1, 660, 92 }, { SYM_CEILLAMP, 1, 590, 0 }, { SYM_CHILD, 1, 672, 0 },
+        { CATALOG_BED, 1, 492, 0 }, { CATALOG_TOYBOX, 1, 622, 0 }, { CATALOG_HORSE, 1, 724, 0 },
+        { CATALOG_WINDOW, 1, 660, 92 }, { CATALOG_CEILLAMP, 1, 590, 0 }, { CATALOG_CHILD, 1, 672, 0 },
         /* Dachboden */
-        { SYM_WINDOW, 2, 397, 70 }, { SYM_PLANT, 2, 300, 0 }, { SYM_TOYBOX, 2, 500, 0 },
+        { CATALOG_WINDOW, 2, 397, 70 }, { CATALOG_PLANT, 2, 300, 0 }, { CATALOG_TOYBOX, 2, 500, 0 },
         /* Strom, rechts neben dem Haus */
-        { SYM_USB, 0, 850, 0 }, { SYM_SWITCH, 0, 850, 60 } };
-    word i, keepDoll = dollScale, keepTh = wallMm, keepCm = doorCm;
+        { CATALOG_USB, 0, 850, 0 }, { CATALOG_SWITCH, 0, 850, 60 } };
+    word i, savedDollScale = dollScaleDenominator, savedWallThicknessMm = wallThicknessMm, savedDoorWidthCm = chosenDoorWidthCm;
 
-    if (!gBody) return;
-    LoadBody();
-    dollScale = 12;
-    wallMm = 6;
-    doorCm = 80;
-    hs.width = 800;
-    hs.clear = 240;
-    hs.floors = hs.rooms = 2;
-    hs.roof = ROOF_GABLE;
-    hs.rise = 300;
+    if (!activeBody) return;
+    LoadBodySettings();
+    dollScaleDenominator = 12;
+    wallThicknessMm = 6;
+    chosenDoorWidthCm = 80;
+    housePlan.widthMm = 800;
+    housePlan.clearHeightMm = 240;
+    housePlan.floorCount = housePlan.roomsPerFloor = 2;
+    housePlan.roofKind = ROOF_GABLED;
+    housePlan.roofRiseMm = 300;
     PlaceHouse();
-    UndoBegin(@UndoHouse);
-    MakeBegin();
-    Deselect();
+    BeginUndoChain(@UndoHouse);
+    BeginMakeGroup();
+    DeselectAllShapes();
     BuildHouse();
     CollectWalls();
-    HouseOpening(T_DOOR, 397, 60);              /* Durchgaenge */
-    HouseOpening(T_DOOR, 397, FloorY(1) + 60);
-    HouseOpening(T_DOOR, 700, FloorY(2));       /* Treppenoeffnung */
+    /* Waende erst einsammeln, damit die Oeffnungen ihre Bretter
+     * finden; danach Moebel einsetzen und Lampen verdrahten. */
+    HouseOpening(TOOL_DOOR, 397, 60);              /* Durchgaenge */
+    HouseOpening(TOOL_DOOR, 397, FloorYMm(1) + 60);
+    HouseOpening(TOOL_DOOR, 700, FloorYMm(2));       /* Treppenoeffnung */
     for (i = 0; i < sizeof(items) / sizeof(items[0]); i++)
-        Furnish(items[i].id, items[i].x, items[i].floor, items[i].up);
-    WireAll();
-    MakeEnd();
-    UndoEnd();
-    Deselect();
-    if (dollScale != keepDoll) StoreBody();     /* Dokument wird 1:12 */
-    wallMm = keepTh;
-    doorCm = keepCm;
-    @call gBody::MSG_GB_INVALIDATE();
+        FurnishSampleHouse(items[i].catalogId, items[i].positionXMm, items[i].floorIndex, items[i].heightOffsetMm);
+    WireAllLamps();
+    EndMakeGroup();
+    EndUndoChain();
+    DeselectAllShapes();
+    if (dollScaleDenominator != savedDollScale) StoreBodySettings();     /* Dokument wird 1:12 */
+    wallThicknessMm = savedWallThicknessMm;
+    chosenDoorWidthCm = savedDoorWidthCm;
+    @call activeBody::MSG_GB_INVALIDATE();
     @send process::MSG_GP_SYNC_UI();
 }
 

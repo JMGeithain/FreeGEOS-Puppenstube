@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gstrom.goh  -  Elektrik: Lampen verdrahten und rechnen
  *
  *  SCHALTUNG
@@ -17,117 +17,149 @@
  *
  ***********************************************************************/
 
-/* die drei Stromquellen; Nummer = q in syms[] */
+/* die drei Stromquellen; Nummer = q in catalogPieces[] */
 typedef struct {
-    word volt10;                /* Spannung in Zehntelvolt */
-    word ohm;                   /* Vorwiderstand je Leuchtdiode */
-    word ma;                    /* Strom je Leuchtdiode in mA */
-    word maxMa;                 /* so viel liefert die Quelle hoechstens */
-} Source;
+    word voltageTenths;                /* Spannung in Zehntelvolt */
+    word resistorOhm;                   /* Vorwiderstand je Leuchtdiode */
+    word milliamp;                    /* Strom je Leuchtdiode in mA */
+    word maxMilliamp;                 /* so viel liefert die Quelle hoechstens */
+} PowerSource;
 
-static const Source sources[] = {
+/* Die Werte sind fest eingetragen, nicht gerechnet: Spannung in
+ * Zehntelvolt (45 = 4,5 V), Vorwiderstand nach (Spannung - 3,0 V) /
+ * Strom auf einen Normwert aufgerundet, der sich daraus ergebende
+ * Strom je Leuchtdiode und die hoechste Stromabgabe der Quelle.
+ * Beispiel USB: (5,0 - 3,0) V / 150 Ohm = rund 13 mA. */
+static const PowerSource powerSources[] = {
     {  45, 100, 15,  500 },     /* 3 Mignonzellen */
     {  50, 150, 13,  500 },     /* USB */
     { 120, 680, 13, 1000 } };   /* Steckernetzteil 12 V */
 
-/* Ergebnis von SumElectric() */
-static word   elLamps;          /* Zahl der Lampen */
-static word   elLeds;           /* Zahl der Leuchtdioden */
-static word   elSource;         /* Nummer in sources[] */
-static word   elSrcPiece;       /* Nummer in pieces[], 0xffff = keine */
-static word   elSwitches, elSplits;
-static word   elMa;             /* Gesamtstrom */
-static sdword elCable;          /* zweiadrige Leitung in mm */
+/* Ergebnis von SumElectricLoad() */
+static word   electricLampCount;          /* Zahl der Lampen */
+static word   electricLedCount;           /* Zahl der Leuchtdioden */
+static word   electricSourceIndex;         /* Nummer in powerSources[] */
+static word   electricSourcePieceIndex;       /* Nummer in pieces[], 0xffff = keine */
+static word   electricSwitchCount, electricSplitterCount;
+static word   electricTotalMilliamp;             /* Gesamtstrom */
+static sdword electricCableMm;          /* zweiadrige Leitung in mm */
 
 #pragma code_seg("WireCode")
 
 /* Leitung einer Lampe: hinter der Rueckwand waagrecht bis ueber die
  * Stromquelle, dann senkrecht; dazu halbe Haustiefe und 10 cm Zugabe */
 static sdword
-CableLen(Piece *p, Piece *src)
+CableLengthMm(Piece *piece, Piece *sourcePiece)
 {
-    return AbsL(p->x - src->x) + AbsL(p->y - src->y) + depthMm / 2 + 100;
+    /* Manhattan-Weg hinter der Rueckwand: waagrecht plus senkrecht,
+     * dazu der Weg durch die halbe Haustiefe und 100 mm (10 cm)
+     * Zugabe zum Anschliessen. Ergebnis in mm. */
+    return AbsoluteMm(piece->centerXMm - sourcePiece->centerXMm) + AbsoluteMm(piece->centerYMm - sourcePiece->centerYMm) + houseDepthMm / 2 + 100;
 }
 
 /***********************************************************************
- *              SumElectric
+ *              SumElectricLoad
  ***********************************************************************
  * ZWECK:       Lampen zaehlen, Strom und Leitungslaenge berechnen. Setzt
- *              CollectPieces() oder Analyse() voraus. Ohne Stromquelle auf
+ *              CollectPieces() oder AnalysePlan() voraus. Ohne Stromquelle auf
  *              dem Blatt wird mit USB und mittlerer Leitung gerechnet.
  ***********************************************************************/
 static void
-SumElectric(void)
+SumElectricLoad(void)
 {
     word  i;
-    byte  f;
+    byte  symbolFlags;
 
-    elLamps = elLeds = elSwitches = elSplits = 0;
-    elSource = 1;
-    elSrcPiece = 0xffff;
-    elCable = 0;
-    for (i = 0; i < nPieces; i++) {
-        f = syms[pieces[i].id].flags;
-        if (f & SF_LIGHT) {
-            elLamps++;
-            elLeds += syms[pieces[i].id].p;
-        } else if (f & SF_POWER) {
-            if (elSrcPiece == 0xffff) {
-                elSrcPiece = i;
-                elSource = syms[pieces[i].id].q;
+    /* Zaehler zuruecksetzen. Vorgabe ist die USB-Quelle (Nummer 1 in
+     * powerSources[]), falls keine Stromquelle auf dem Blatt liegt;
+     * 0xffff heisst: noch keine gefunden. */
+    electricLampCount = electricLedCount = electricSwitchCount = electricSplitterCount = 0;
+    electricSourceIndex = 1;
+    electricSourcePieceIndex = 0xffff;
+    electricCableMm = 0;
+    /* Alle Stuecke durchgehen: Lampen mit ihrer Zahl an Leuchtdioden
+     * (makeValueP des Katalogs), die erste Stromquelle (makeValueQ ist
+     * ihre Nummer in powerSources[]) sowie Schalter und Verteiler. */
+    for (i = 0; i < pieceCount; i++) {
+        symbolFlags = catalogPieces[pieces[i].catalogId].symbolFlags;
+        if (symbolFlags & SYMBOL_FLAG_LIGHT) {
+            electricLampCount++;
+            electricLedCount += catalogPieces[pieces[i].catalogId].makeValueP;
+        } else if (symbolFlags & SYMBOL_FLAG_POWER) {
+            if (electricSourcePieceIndex == 0xffff) {
+                electricSourcePieceIndex = i;
+                electricSourceIndex = catalogPieces[pieces[i].catalogId].makeValueQ;
             }
-        } else if (f & SF_PART) {
-            if (pieces[i].id == SYM_SWITCH) elSwitches++;
-            else elSplits++;
+        } else if (symbolFlags & SYMBOL_FLAG_ELECTRIC_PART) {
+            if (pieces[i].catalogId == CATALOG_SWITCH) electricSwitchCount++;
+            else electricSplitterCount++;
         }
     }
-    elMa = elLeds * sources[elSource].ma;
-    for (i = 0; i < nPieces; i++)
-        if (syms[pieces[i].id].flags & SF_LIGHT)
-            elCable += (elSrcPiece == 0xffff) ? 500 : CableLen(&pieces[i], &pieces[elSrcPiece]);
+    /* Alle Leuchtdioden haengen parallel, jede mit eigenem Widerstand:
+     * Gesamtstrom ist Anzahl mal Strom je Leuchtdiode. */
+    electricTotalMilliamp = electricLedCount * powerSources[electricSourceIndex].milliamp;
+    /* Leitung je Lampe aufsummieren; ohne Stromquelle pauschal
+     * 500 mm je Lampe als Schaetzwert. */
+    for (i = 0; i < pieceCount; i++)
+        if (catalogPieces[pieces[i].catalogId].symbolFlags & SYMBOL_FLAG_LIGHT)
+            electricCableMm += (electricSourcePieceIndex == 0xffff) ? 500 : CableLengthMm(&pieces[i], &pieces[electricSourcePieceIndex]);
 }
 
-/* gestrichelte rote Linie zwischen zwei Punkten in mm */
+/* gestrichelte rote Linie zwischen zwei Punkten in mm.
+ * objectMark ist die Marke des Objekts (MARK_WIRE fuer den senkrechten
+ * Strang, sonst 0), an der DeleteWirePlan() den Plan wiederfindet. */
 static void
-WireLine(sdword x0, sdword y0, sdword x1, sdword y1, word mark)
+DrawWireLine(sdword startXMm, sdword startYMm, sdword endXMm, sdword endYMm, word objectMark)
 {
-    static const FPt ux = { 0x10000, 0 };
-    FPt  a, b, c;
-    optr o;
+    static const FixedPoint unitDirection = { 0x10000, 0 };
+    FixedPoint  startPoint, endPoint, center;
+    optr object;
 
-    a.x = PtFromMm(x0); a.y = PtFromMm(y0);
-    b.x = PtFromMm(x1); b.y = PtFromMm(y1);
-    c.x = a.x + (sdword) (b.x - a.x) / 2;
-    c.y = a.y + (sdword) (b.y - a.y) / 2;
-    o = NewShape((ClassStruct *) &LineClass, &c, b.x - a.x, b.y - a.y, (FPt *) &ux);
-    lineStyle = LS_DASHED;
-    SetStyle(o, C_NONE, C_WARM, 0xc000, LE_BUTTCAP, mark, 1);
-    lineStyle = LS_SOLID;
-    AddShape(o);
+    /* Ein Linienobjekt wird durch Mitte und Ausdehnung beschrieben,
+     * darum erst die Endpunkte in Blattpunkten und ihre Mitte bilden.
+     * unitDirection (0x10000 = 1,0 in 16.16-Festkomma) heisst: nicht
+     * gedreht. */
+    startPoint.x = PointsFromMm(startXMm); startPoint.y = PointsFromMm(startYMm);
+    endPoint.x = PointsFromMm(endXMm); endPoint.y = PointsFromMm(endYMm);
+    center.x = startPoint.x + (sdword) (endPoint.x - startPoint.x) / 2;
+    center.y = startPoint.y + (sdword) (endPoint.y - startPoint.y) / 2;
+    object = CreateShape((ClassStruct *) &LineClass, &center, endPoint.x - startPoint.x, endPoint.y - startPoint.y, (FixedPoint *) &unitDirection);
+    /* Linienstaerke 0xc000 = 0,75 Punkt; danach wieder durchgezogen,
+     * damit andere Objekte nicht gestrichelt werden. AddShapeToBody()
+     * markiert das neue Objekt, WireAllLamps() gruppiert am Ende alle
+     * markierten. */
+    currentLineStyle = LS_DASHED;
+    ApplyLineStyle(object, COLOR_NONE, COLOR_WARM, 0xc000, LE_BUTTCAP, objectMark, 1);
+    currentLineStyle = LS_SOLID;
+    AddShapeToBody(object);
 }
 
-/* den alten Leitungsplan loeschen */
+/* den alten Leitungsplan loeschen: Die Gruppe des Plans erkennt man
+ * daran, dass ihr erstes Kind die Marke MARK_WIRE traegt (der
+ * senkrechte Strang). Diese Gruppe wird markiert und dann mit allen
+ * markierten Objekten geloescht. */
 static void
-DeleteWires(void)
+DeleteWirePlan(void)
 {
-    optr o, child;
-    word id;
+    optr object, childObject;
+    word catalogId;
     WWFixedAsDWord width;
 
-    Deselect();
-    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) {
-        if (!IsClass(o, (ClassStruct *) &GroupClass)) continue;
-        child = FirstChild(o, TRUE);
-        if (!child || IsClass(child, (ClassStruct *) &GroupClass)) continue;
-        if (GetMark(child, &id, &width) == MARK_WIRE)
-            @call o::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+    /* Erst alles abwaehlen, damit nur der alte Plan geloescht wird. */
+    DeselectAllShapes();
+    for (object = FirstChildObject(activeBody, FALSE); object; object = NextChildObject(object)) {
+        if (!ObjectIsClass(object, (ClassStruct *) &GroupClass)) continue;
+        childObject = FirstChildObject(object, TRUE);
+        if (!childObject || ObjectIsClass(childObject, (ClassStruct *) &GroupClass)) continue;
+        if (ReadObjectMark(childObject, &catalogId, &width) == MARK_WIRE)
+            @call object::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
     }
-    if (@call gBody::MSG_GB_GET_NUM_SELECTED_GROBJS())
-        @call gBody::MSG_GB_DELETE_SELECTED_GROBJS();
+    if (@call activeBody::MSG_GB_GET_NUM_SELECTED_GROBJS())
+        @call activeBody::MSG_GB_DELETE_SELECTED_GROBJS();
 }
 
 /***********************************************************************
- *              WireAll
+ *              WireAllLamps
  ***********************************************************************
  * ZWECK:       Leitungsplan zeichnen: von jeder Lampe waagrecht zum
  *              Strang ueber der Stromquelle und dort hinunter; an jeder
@@ -135,59 +167,74 @@ DeleteWires(void)
  *              Fehlen Lampen oder Stromquelle, geschieht nichts.
  ***********************************************************************/
 static void
-WireAll(void)
+WireAllLamps(void)
 {
-    static const FPt ux = { 0x10000, 0 };
+    static const FixedPoint unitDirection = { 0x10000, 0 };
     word   i;
-    Piece  *p, *src;
-    sdword lo, hi;
-    FPt    c;
-    optr   o;
+    Piece  *piece, *sourcePiece;
+    sdword lowestLampYMm, highestLampYMm;
+    FixedPoint    center;
+    optr   object;
 
+    /* Stuecke und Elektrik frisch lesen; ohne Lampe oder Quelle gibt
+     * es nichts zu verdrahten. */
     CollectPieces();
-    SumElectric();
-    if (!elLamps || elSrcPiece == 0xffff) return;
-    Deselect();
-    src = &pieces[elSrcPiece];
-    lo = hi = src->y;
-    for (i = 0; i < nPieces; i++) {
-        p = &pieces[i];
-        if (!(syms[p->id].flags & SF_LIGHT)) continue;
-        if (p->y < lo) lo = p->y;
-        if (p->y > hi) hi = p->y;
+    SumElectricLoad();
+    if (!electricLampCount || electricSourcePieceIndex == 0xffff) return;
+    DeselectAllShapes();
+    /* Senkrechter Strang ueber der Stromquelle: Er reicht von der
+     * obersten bis zur untersten Lampe, mindestens aber bis zur
+     * Quelle selbst, darum mit deren Hoehe beginnen. */
+    sourcePiece = &pieces[electricSourcePieceIndex];
+    lowestLampYMm = highestLampYMm = sourcePiece->centerYMm;
+    for (i = 0; i < pieceCount; i++) {
+        piece = &pieces[i];
+        if (!(catalogPieces[piece->catalogId].symbolFlags & SYMBOL_FLAG_LIGHT)) continue;
+        if (piece->centerYMm < lowestLampYMm) lowestLampYMm = piece->centerYMm;
+        if (piece->centerYMm > highestLampYMm) highestLampYMm = piece->centerYMm;
     }
-    WireLine(src->x, lo, src->x, hi + 1, MARK_WIRE);
-    for (i = 0; i < nPieces; i++) {
-        p = &pieces[i];
-        if (!(syms[p->id].flags & SF_LIGHT)) continue;
-        if (AbsL(p->x - src->x) > 2) WireLine(p->x, p->y, src->x, p->y, 0);
-        c.x = PtFromMm(p->x);
-        c.y = PtFromMm(p->y);
-        o = NewShape((ClassStruct *) &EllipseClass, &c, 0x30000, 0x30000, (FPt *) &ux);
-        SetStyle(o, C_WARM, C_BLK, HAIRLINE, LE_BUTTCAP, 0, 0);
-        AddShape(o);
+    /* Strang zeichnen; +1 mm, damit er auch bei einer einzigen Lampe
+     * auf Quellenhoehe eine Ausdehnung hat. Nur er traegt MARK_WIRE. */
+    DrawWireLine(sourcePiece->centerXMm, lowestLampYMm, sourcePiece->centerXMm, highestLampYMm + 1, MARK_WIRE);
+    for (i = 0; i < pieceCount; i++) {
+        piece = &pieces[i];
+        if (!(catalogPieces[piece->catalogId].symbolFlags & SYMBOL_FLAG_LIGHT)) continue;
+        /* Waagrechte Leitung von der Lampe zum Strang; steht die Lampe
+         * schon (bis auf 2 mm) ueber der Quelle, faellt sie weg. */
+        if (AbsoluteMm(piece->centerXMm - sourcePiece->centerXMm) > 2) DrawWireLine(piece->centerXMm, piece->centerYMm, sourcePiece->centerXMm, piece->centerYMm, 0);
+        /* Punkt an der Lampe: Loch in der Rueckwand, 0x30000 = 3 Punkt
+         * Durchmesser, warm gefuellt mit schwarzem Rand. */
+        center.x = PointsFromMm(piece->centerXMm);
+        center.y = PointsFromMm(piece->centerYMm);
+        object = CreateShape((ClassStruct *) &EllipseClass, &center, 0x30000, 0x30000, (FixedPoint *) &unitDirection);
+        ApplyLineStyle(object, COLOR_WARM, COLOR_BLACK, HAIRLINE, LE_BUTTCAP, 0, 0);
+        AddShapeToBody(object);
     }
-    GroupSelected();
+    /* Alle eben erzeugten (markierten) Objekte zu einer Gruppe machen,
+     * damit sich der Plan als Ganzes verschieben und loeschen laesst. */
+    GroupSelectedShapes();
 }
 
 /* Knopf und Menue "Verdrahten" */
 @method GProcessClass, MSG_GP_WIRE
 {
-    if (!gBody) return;
-    LoadBody();
+    if (!activeBody) return;
+    LoadBodySettings();
     /* erst pruefen: ein leerer Schritt wuerde den letzten von
      * "Rueckgaengig" verdraengen */
     CollectPieces();
-    SumElectric();
-    if (!elLamps)             { Tell(@StrNoLamp); return; }
-    if (elSrcPiece == 0xffff) { Tell(@StrNoSource); return; }
-    UndoBegin(@UndoWire);
-    DeleteWires();
-    MakeBegin();
-    WireAll();
-    MakeEnd();
-    UndoEnd();
-    Deselect();
+    SumElectricLoad();
+    if (!electricLampCount)             { ShowMessage(@StrNoLamp); return; }
+    if (electricSourcePieceIndex == 0xffff) { ShowMessage(@StrNoSource); return; }
+    /* In einem Rueckgaengig-Schritt: alten Plan loeschen, neuen als
+     * eine Gruppe zeichnen. */
+    BeginUndoChain(@UndoWire);
+    DeleteWirePlan();
+    BeginMakeGroup();
+    WireAllLamps();
+    EndMakeGroup();
+    EndUndoChain();
+    DeselectAllShapes();
 }
 
 #pragma code_seg()

@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gmoebel.goh  -  Bauteile der Moebel
  *
  *  MakeFurniture() rechnet aus Breite, Hoehe, Tiefe und Bauweise eines
@@ -13,160 +13,220 @@
  ***********************************************************************/
 
 /* Werkstoffe */
-#define U_WOOD      0           /* Plaettchen: a x b */
-#define U_STRIP     1           /* Leiste: Laenge a */
-#define U_FABRIC    2           /* Stoff: a x b */
-#define U_FOAM      3           /* Schaumstoff: a x b */
-#define U_FOIL      4           /* klare Folie: a x b */
-#define NUNIT       5
+#define UNIT_WOOD      0           /* Plaettchen: a x b */
+#define UNIT_STRIP     1           /* Leiste: Laenge a */
+#define UNIT_FABRIC    2           /* Stoff: a x b */
+#define UNIT_FOAM      3           /* Schaumstoff: a x b */
+#define UNIT_FOIL      4           /* klare Folie: a x b */
+#define UNIT_COUNT       5
 
 typedef struct {
-    byte name;                  /* Nummer in StrMake */
-    byte unit;                  /* U_... */
-    word n;                     /* Anzahl */
-    word a, b;                  /* Masse in mm */
+    byte nameIndex;                  /* Nummer in StrMake */
+    byte unitKind;                  /* U_... */
+    word count;                     /* Anzahl */
+    word widthMm, heightMm;                  /* Masse in mm */
 } MakePart;
 
-#define MAXMAKE     10
-static MakePart mk[MAXMAKE];
-static word     nMk;
+#define MAKE_PART_MAX     10
+static MakePart makeParts[MAKE_PART_MAX];
+static word     makePartCount;
 
 #pragma code_seg("MakeCode")
 
 /* Dicke des Holzes fuer Moebel und Staerke der Leisten in mm, passend zum
- * Puppenmassstab */
+ * Puppenmassstab: Je kleiner das Haus (groesserer Nenner, z. B. 1:12
+ * oder 1:24), desto duenner das Material, damit die Teile zum Massstab
+ * passen und sich noch saegen lassen. Die Grenzwerte und Dicken sind
+ * fest gewaehlte Erfahrungswerte; ihre Herkunft ist nicht dokumentiert. */
 static word
-FurnTh(void)
+FurnitureThicknessMm(void)
 {
-    return (dollScale <= 8) ? 5 : (dollScale <= 12) ? 3 : 2;
+    return (dollScaleDenominator <= 8) ? 5 : (dollScaleDenominator <= 12) ? 3 : 2;
 }
 
 static word
-StripTh(void)
+StripThicknessMm(void)
 {
-    return (dollScale <= 8) ? 10 : (dollScale <= 12) ? 5 : 3;
+    return (dollScaleDenominator <= 8) ? 10 : (dollScaleDenominator <= 12) ? 5 : 3;
 }
 
-/* ein Bauteil eintragen */
+/* ein Bauteil eintragen: nameIndex ist die Nummer in StrMake
+ * (gtext.goh), unitKind der Werkstoff UNIT_..., partCount die Anzahl,
+ * widthMm und heightMm die Masse in mm. Bei Leisten (UNIT_STRIP) ist
+ * nur widthMm die Laenge, heightMm wird mit 0 uebergeben. Masse unter
+ * 1 mm werden auf 1 mm angehoben, damit kein Teil mit Mass 0 in der
+ * Liste steht; mehr als MAKE_PART_MAX Teile oder Anzahl 0 werden
+ * still uebergangen. */
 static void
-Mk(byte name, byte unit, word n, sdword a, sdword b)
+AddMakePart(byte nameIndex, byte unitKind, word partCount, sdword widthMm, sdword heightMm)
 {
-    MakePart *p;
+    MakePart *makePart;
 
-    if (nMk >= MAXMAKE || !n) return;
-    p = &mk[nMk++];
-    p->name = name;
-    p->unit = unit;
-    p->n = n;
-    p->a = (word) ((a < 1) ? 1 : a);
-    p->b = (word) ((b < 1) ? 1 : b);
+    if (makePartCount >= MAKE_PART_MAX || !partCount) return;
+    makePart = &makeParts[makePartCount++];
+    makePart->nameIndex = nameIndex;
+    makePart->unitKind = unitKind;
+    makePart->count = partCount;
+    makePart->widthMm = (word) ((widthMm < 1) ? 1 : widthMm);
+    makePart->heightMm = (word) ((heightMm < 1) ? 1 : heightMm);
 }
 
 /***********************************************************************
  *              MakeFurniture
  ***********************************************************************
- * ZWECK:       Bauteile eines Stuecks nach mk[] schreiben.
- * PARAMETER:   id    Nummer in syms[]
- *              w, h  Breite und Hoehe am Modell in mm
- *              d     Tiefe
- * HINWEIS:     Die erste Zahl von Mk() ist die Nummer in StrMake
- *              (gtext.goh).
+ * ZWECK:       Bauteile eines Stuecks nach makeParts[] schreiben.
+ * PARAMETER:   catalogId           Nummer in catalogPieces[]
+ *              widthMm, heightMm   Breite und Hoehe am Modell in mm
+ *              depthMm             Tiefe am Modell in mm
+ * HINWEIS:     Die erste Zahl von AddMakePart() ist die Nummer in StrMake
+ *              (gtext.goh). makeValueP und makeValueQ sind die beiden
+ *              Werte der Bauweise aus dem Katalog, z. B. Einlegeboeden
+ *              und Tueren beim Korpus (siehe gsym.goh). Alle Masse
+ *              unten sind Zuschnittmasse: Was zwischen zwei Waenden
+ *              liegt, ist um deren Dicke kuerzer.
  ***********************************************************************/
 static void
-MakeFurniture(word id, sdword w, sdword h, sdword d)
+MakeFurniture(word catalogId, sdword widthMm, sdword heightMm, sdword depthMm)
 {
-    const SymDef *s = &syms[id];
-    word  t = FurnTh(), l = StripTh();
-    word  p = s->p, q = s->q;
+    const CatalogPiece *catalogPiece = &catalogPieces[catalogId];
+    word  woodThicknessMm = FurnitureThicknessMm(), stripThicknessMm = StripThicknessMm();
+    word  makeValueP = catalogPiece->makeValueP, makeValueQ = catalogPiece->makeValueQ;
 
-    nMk = 0;
-    switch (s->make) {
-        case MK_CASE:
-            Mk(0, U_WOOD, 2, h, d);
-            Mk(1, U_WOOD, 2, w - 2 * t, d);
-            Mk(2, U_WOOD, 1, w, h);
-            Mk(3, U_WOOD, p, w - 2 * t, d - t);
-            Mk(4, U_WOOD, q, (q > 3) ? h / 2 : h, w / ((q > 3) ? 2 : q ? q : 1));
+    /* Liste leeren und nach der Bauweise des Katalogs fuellen. Bauweisen
+     * ohne Fall hier (z. B. MAKE_FREE) ergeben keine Teile, nur den Tipp
+     * im Heft. */
+    makePartCount = 0;
+    switch (catalogPiece->makeKind) {
+        case MAKE_CASE:
+            /* Korpus: 2 Seitenwaende, Boden und Deckel dazwischen
+             * (Breite minus 2 x Holzdicke), Rueckwand in voller
+             * Groesse, makeValueP Einlegeboeden etwas weniger tief
+             * und makeValueQ Tueren. Mehr als 3 Tueren werden nur
+             * halb hoch gerechnet und je halb so breit wie das
+             * Stueck; sonst teilt sich die Breite durch die Zahl der
+             * Tueren (mindestens durch 1). */
+            AddMakePart(0, UNIT_WOOD, 2, heightMm, depthMm);
+            AddMakePart(1, UNIT_WOOD, 2, widthMm - 2 * woodThicknessMm, depthMm);
+            AddMakePart(2, UNIT_WOOD, 1, widthMm, heightMm);
+            AddMakePart(3, UNIT_WOOD, makeValueP, widthMm - 2 * woodThicknessMm, depthMm - woodThicknessMm);
+            AddMakePart(4, UNIT_WOOD, makeValueQ, (makeValueQ > 3) ? heightMm / 2 : heightMm, widthMm / ((makeValueQ > 3) ? 2 : makeValueQ ? makeValueQ : 1));
             break;
-        case MK_DRAW:
-            Mk(0, U_WOOD, 2, h, d);
-            Mk(1, U_WOOD, 2, w - 2 * t, d);
-            Mk(2, U_WOOD, 1, w, h);
-            Mk(5, U_WOOD, q, w - 2, h / q - 1);
+        case MAKE_DRAWERS:
+            /* Wie der Korpus, aber statt Einlegeboeden und Tueren
+             * makeValueQ Schubladenfronten: je 1 mm Luft links und
+             * rechts (widthMm - 2) und 1 mm in der Hoehe. */
+            AddMakePart(0, UNIT_WOOD, 2, heightMm, depthMm);
+            AddMakePart(1, UNIT_WOOD, 2, widthMm - 2 * woodThicknessMm, depthMm);
+            AddMakePart(2, UNIT_WOOD, 1, widthMm, heightMm);
+            AddMakePart(5, UNIT_WOOD, makeValueQ, widthMm - 2, heightMm / makeValueQ - 1);
             break;
-        case MK_TABLE:
-            Mk(6, U_WOOD, 1, w, d);
-            Mk(7, U_STRIP, 4, h - t, 0);
-            Mk(8, U_STRIP, 2, w * 9 / 10 - 2 * l, 0);
-            Mk(9, U_STRIP, 2, d * 9 / 10 - 2 * l, 0);
+        case MAKE_TABLE:
+            /* Tischplatte, 4 Beine bis unter die Platte und je 2
+             * Zargen (lang und kurz) mit 9/10 der Breite bzw. Tiefe,
+             * also etwas eingerueckt, minus den Beinstaerken. */
+            AddMakePart(6, UNIT_WOOD, 1, widthMm, depthMm);
+            AddMakePart(7, UNIT_STRIP, 4, heightMm - woodThicknessMm, 0);
+            AddMakePart(8, UNIT_STRIP, 2, widthMm * 9 / 10 - 2 * stripThicknessMm, 0);
+            AddMakePart(9, UNIT_STRIP, 2, depthMm * 9 / 10 - 2 * stripThicknessMm, 0);
             break;
-        case MK_CHAIR:
-            Mk(10, U_WOOD, 1, w, d);
-            Mk(11, U_WOOD, 1, w, h / 4);
-            Mk(12, U_STRIP, 2, h, 0);
-            Mk(13, U_STRIP, 2, h / 2 - t, 0);
+        case MAKE_CHAIR:
+            /* Sitz, Lehne ein Viertel der Hoehe hoch, 2 Hinterbeine in
+             * voller Hoehe und 2 Vorderbeine bis unter den Sitz
+             * (halbe Hoehe minus Sitzdicke). */
+            AddMakePart(10, UNIT_WOOD, 1, widthMm, depthMm);
+            AddMakePart(11, UNIT_WOOD, 1, widthMm, heightMm / 4);
+            AddMakePart(12, UNIT_STRIP, 2, heightMm, 0);
+            AddMakePart(13, UNIT_STRIP, 2, heightMm / 2 - woodThicknessMm, 0);
             break;
-        case MK_BED:
-            if (p > 1) Mk(35, U_STRIP, 4, h, 0);
+        case MAKE_BED:
+            /* makeValueP Matratzen (2 = Etagenbett): Dann tragen 4
+             * Pfosten, sonst Kopf- und Fussteil (das Fussteil 2/3 so
+             * hoch). Dazu je Matratze 2 Seitenteile, eine Liegeflaeche,
+             * die Matratze 2 mm schmaler und der Bezug mit je 40 mm
+             * Zugabe zum Umschlagen. */
+            if (makeValueP > 1) AddMakePart(35, UNIT_STRIP, 4, heightMm, 0);
             else {
-                Mk(14, U_WOOD, 1, d, h);
-                Mk(15, U_WOOD, 1, d, h * 2 / 3);
+                AddMakePart(14, UNIT_WOOD, 1, depthMm, heightMm);
+                AddMakePart(15, UNIT_WOOD, 1, depthMm, heightMm * 2 / 3);
             }
-            Mk(16, U_WOOD, 2 * p, w - 2 * t, h / (3 * p));
-            Mk(17, U_WOOD, p, w - 2 * t, d);
-            Mk(18, U_FOAM, p, w - 2 * t, d - 2);
-            Mk(21, U_FABRIC, p, w + 40, 2 * d + 40);
+            AddMakePart(16, UNIT_WOOD, 2 * makeValueP, widthMm - 2 * woodThicknessMm, heightMm / (3 * makeValueP));
+            AddMakePart(17, UNIT_WOOD, makeValueP, widthMm - 2 * woodThicknessMm, depthMm);
+            AddMakePart(18, UNIT_FOAM, makeValueP, widthMm - 2 * woodThicknessMm, depthMm - 2);
+            AddMakePart(21, UNIT_FABRIC, makeValueP, widthMm + 40, 2 * depthMm + 40);
             break;
-        case MK_SOFA:
-            Mk(19, U_WOOD, 2, w - 2 * l, d);
-            Mk(22, U_WOOD, 1, w - 2 * l, h / 2);
-            Mk(11, U_WOOD, 1, w - 2 * l, h);
-            Mk(20, U_WOOD, 2, d, h * 2 / 3);
-            Mk(36, U_FOAM, 2, w - 2 * l, d / 2);
-            Mk(21, U_FABRIC, 1, w * 2 + 40, h * 2 + d * 2);
+        case MAKE_SOFA:
+            /* Sitzkasten und Lehne zwischen den Armlehnen (Breite minus
+             * 2 x Leistenstaerke), Vorderseite halb so hoch, 2
+             * Armlehnen, 2 Polster und der Bezug mit 40 mm Zugabe. */
+            AddMakePart(19, UNIT_WOOD, 2, widthMm - 2 * stripThicknessMm, depthMm);
+            AddMakePart(22, UNIT_WOOD, 1, widthMm - 2 * stripThicknessMm, heightMm / 2);
+            AddMakePart(11, UNIT_WOOD, 1, widthMm - 2 * stripThicknessMm, heightMm);
+            AddMakePart(20, UNIT_WOOD, 2, depthMm, heightMm * 2 / 3);
+            AddMakePart(36, UNIT_FOAM, 2, widthMm - 2 * stripThicknessMm, depthMm / 2);
+            AddMakePart(21, UNIT_FABRIC, 1, widthMm * 2 + 40, heightMm * 2 + depthMm * 2);
             break;
-        case MK_BOX:
-            Mk(0, U_WOOD, 2, h, d);
-            Mk(1, U_WOOD, 2, w - 2 * t, d);
-            Mk(22, U_WOOD, 2, w, h);
+        case MAKE_BOX:
+            /* Kasten wie ein Korpus ohne Rueckwand, Einlegeboeden und
+             * Tueren, dafuer Vorder- und Rueckseite in voller Groesse. */
+            AddMakePart(0, UNIT_WOOD, 2, heightMm, depthMm);
+            AddMakePart(1, UNIT_WOOD, 2, widthMm - 2 * woodThicknessMm, depthMm);
+            AddMakePart(22, UNIT_WOOD, 2, widthMm, heightMm);
             break;
-        case MK_SHELF:
-            Mk(23, U_WOOD, 1, w, d);
-            Mk(24, U_WOOD, 2, d * 2 / 3, d * 2 / 3);
+        case MAKE_SHELF:
+            /* Bord und 2 Winkel, deren Schenkel 2/3 der Tiefe messen. */
+            AddMakePart(23, UNIT_WOOD, 1, widthMm, depthMm);
+            AddMakePart(24, UNIT_WOOD, 2, depthMm * 2 / 3, depthMm * 2 / 3);
             break;
-        case MK_PLATE:
-            Mk(25, U_WOOD, 1, w, h);
+        case MAKE_PLATE:
+            /* Eine Platte in voller Groesse (Bild, Spiegel, Uhr). */
+            AddMakePart(25, UNIT_WOOD, 1, widthMm, heightMm);
             break;
-        case MK_CLOTH:
-            if (p) {                            /* Vorhang: doppelte Weite */
-                Mk(26, U_FABRIC, 2, w, h + 20);
-                Mk(34, U_STRIP, 1, w + 10, 0);
+        case MAKE_CLOTH:
+            /* Stoff: mit makeValueP ein Vorhang in doppelter Weite
+             * (2 Stuecke) mit 20 mm Saumzugabe und Stab, sonst ein
+             * Stueck in Breite x Tiefe, z. B. ein Teppich. */
+            if (makeValueP) {                            /* Vorhang: doppelte Weite */
+                AddMakePart(26, UNIT_FABRIC, 2, widthMm, heightMm + 20);
+                AddMakePart(34, UNIT_STRIP, 1, widthMm + 10, 0);
             } else {
-                Mk(26, U_FABRIC, 1, w, d);
+                AddMakePart(26, UNIT_FABRIC, 1, widthMm, depthMm);
             }
             break;
-        case MK_FRAME:
-            Mk(27, U_STRIP, 4, h, 0);
-            Mk(28, U_STRIP, 4, w - 2 * l, 0);
-            Mk(29, U_FOIL, 1, w - l, h - l);
-            Mk(30, U_STRIP, p, h - 2 * l, 0);
+        case MAKE_FRAME:
+            /* Fensterrahmen: 2 x 2 Rahmenleisten, die Folie um eine
+             * Leistenstaerke kleiner als aussen und makeValueP
+             * Sprossen zwischen den waagrechten Leisten. */
+            AddMakePart(27, UNIT_STRIP, 4, heightMm, 0);
+            AddMakePart(28, UNIT_STRIP, 4, widthMm - 2 * stripThicknessMm, 0);
+            AddMakePart(29, UNIT_FOIL, 1, widthMm - stripThicknessMm, heightMm - stripThicknessMm);
+            AddMakePart(30, UNIT_STRIP, makeValueP, heightMm - 2 * stripThicknessMm, 0);
             break;
-        case MK_DOOR:
-            Mk(31, U_WOOD, 1, w - 2 * l - 2, h - l - 2);
-            Mk(27, U_STRIP, 2, h, 0);
-            Mk(28, U_STRIP, 1, w - 2 * l, 0);
+        case MAKE_DOOR:
+            /* Tuerblatt mit 1 mm Luft rundum (darum -2 in Breite und
+             * Hoehe, oben zusaetzlich die Rahmenleiste) und der Rahmen
+             * aus 2 senkrechten und 1 waagrechten Leiste. */
+            AddMakePart(31, UNIT_WOOD, 1, widthMm - 2 * stripThicknessMm - 2, heightMm - stripThicknessMm - 2);
+            AddMakePart(27, UNIT_STRIP, 2, heightMm, 0);
+            AddMakePart(28, UNIT_STRIP, 1, widthMm - 2 * stripThicknessMm, 0);
             break;
-        case MK_STAIR:
-            Mk(32, U_WOOD, 2, RootL((dword) (w * w) + (dword) (h * h)), h / p + 2 * t);
-            Mk(33, U_WOOD, p, d - 2 * t, w / p + t);
+        case MAKE_STAIR:
+            /* Treppe: 2 Wangen so lang wie die Schraege aus Breite und
+             * Hoehe (IntegerRootMm ist die ganzzahlige Wurzel) und
+             * makeValueP Stufen; jede Stufe ist Breite / Stufenzahl
+             * tief plus eine Holzdicke zum Aufliegen. */
+            AddMakePart(32, UNIT_WOOD, 2, IntegerRootMm((dword) (widthMm * widthMm) + (dword) (heightMm * heightMm)), heightMm / makeValueP + 2 * woodThicknessMm);
+            AddMakePart(33, UNIT_WOOD, makeValueP, depthMm - 2 * woodThicknessMm, widthMm / makeValueP + woodThicknessMm);
             break;
-        case MK_LADDER:
-            if (q) {                            /* Gelaender: Leisten quer */
-                Mk(34, U_STRIP, 2, w, 0);
-                Mk(30, U_STRIP, p, h - 2 * l, 0);
+        case MAKE_LADDER:
+            /* Leiter oder Gelaender: 2 Holme und makeValueP Sprossen.
+             * Mit makeValueQ laufen die Holme waagrecht (Gelaender),
+             * sonst senkrecht (Leiter). */
+            if (makeValueQ) {                            /* Gelaender: Leisten quer */
+                AddMakePart(34, UNIT_STRIP, 2, widthMm, 0);
+                AddMakePart(30, UNIT_STRIP, makeValueP, heightMm - 2 * stripThicknessMm, 0);
             } else {
-                Mk(34, U_STRIP, 2, h, 0);
-                Mk(30, U_STRIP, p, w - l, 0);
+                AddMakePart(34, UNIT_STRIP, 2, heightMm, 0);
+                AddMakePart(30, UNIT_STRIP, makeValueP, widthMm - stripThicknessMm, 0);
             }
             break;
     }

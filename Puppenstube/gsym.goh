@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gsym.goh  -  Katalog: Moebel, Bewohner, Fenster und
  *                          Elektrik. Ansicht, Groesse und Bauweise
  *
@@ -18,7 +18,7 @@
  *
  *  NEUES STUECK ERGAENZEN
  *    1. Formen als eName[] hinschreiben (oder vorhandene benutzen),
- *    2. Zeile in syms[],
+ *    2. Zeile in catalogPieces[],
  *    3. Namen an derselben Stelle in StrSyms, Tipp in StrTips.
  *    Die Stuecke einer Gruppe stehen hintereinander. In gespeicherten
  *    Dokumenten steht die Nummer: Kommt ein Stueck in der Mitte dazu,
@@ -37,7 +37,7 @@
     /* 13 Kueche */
     "Herd|Holzofen|Sp\237lenschrank|Unterschrank|H\212ngeschrank|"
     "K\237hlschrank|K\237chenbuffet|Waschmaschine|Tellerbord|"
-    /* 22 Schlafen und Kind */
+    /* 22 Schlafen und FurnitureKind */
     "Einzelbett|Doppelbett|Etagenbett|Gitterbett|Wiege|Kleiderschrank|"
     "Nachttisch|Schreibtisch|Spielzeugkiste|Schaukelpferd|"
     /* 32 Bad und Flur */
@@ -130,574 +130,619 @@
     "Klemmleiste hinten anschrauben, hier treffen sich alle Leitungen.";
 @end SymTextUI;
 
+/* Die Namen und Tipps oben sind sichtbare Texte und Dokumentdaten:
+ * Reihenfolge und Schreibweise nicht aendern, sonst zeigen alte
+ * Dokumente falsche Namen. Dasselbe gilt fuer die Prozentwerte der
+ * Formen und die Masse in catalogPieces weiter unten: Es sind
+ * Entwurfs- und Katalogwerte, deren Herkunft je Einzelwert im Code
+ * nicht dokumentiert ist. */
 /* Formen */
-#define E_END       0
-#define E_RECT      1           /* Rechteck */
-#define E_ROUND     2           /* Rechteck mit runden Ecken */
-#define E_ELL       3           /* Ellipse */
-#define E_LINE      4           /* Linie */
-#define E_ACROSS    5           /* f senkrechte Linien, gleicher Abstand */
-#define E_BOX       6           /* unsichtbarer Rahmen, siehe oben */
+#define ELEMENT_END       0
+#define ELEMENT_RECT      1           /* Rechteck */
+#define ELEMENT_ROUND     2           /* Rechteck mit runden Ecken */
+#define ELEMENT_ELLIPSE       3           /* Ellipse */
+#define ELEMENT_LINE      4           /* Linie */
+#define ELEMENT_ACROSS    5           /* fill senkrechte Linien, gleicher Abstand */
+#define ELEMENT_BOX       6           /* unsichtbarer Rahmen, siehe oben */
 
 typedef struct {
-    byte t;                     /* E_... */
+    byte kind;                     /* ELEMENT_... */
     byte x1, y1, x2, y2;        /* Prozent von Breite und Hoehe */
-    byte f;                     /* Fuellung C_..., bei E_ACROSS die Anzahl */
-} SymEl;
+    byte fill;                     /* Fuellung COLOR_..., bei ELEMENT_ACROSS die Anzahl */
+} PlanElement;
 
 /* Platz im Zimmer */
-#define P_FLOOR     0           /* steht auf dem Boden, hinten an der Wand */
-#define P_MID       1           /* steht auf dem Boden, mitten im Zimmer */
-#define P_WALL      2           /* haengt an der Rueckwand */
-#define P_CEIL      3           /* haengt an der Decke */
+#define PLACE_FLOOR     0           /* steht auf dem Boden, hinten an der Wand */
+#define PLACE_MIDDLE       1           /* steht auf dem Boden, mitten im Zimmer */
+#define PLACE_WALL      2           /* haengt an der Rueckwand */
+#define PLACE_CEILING      3           /* haengt an der Decke */
 
 /* Bauweise, siehe BuildPart() */
-#define MK_FREE     0           /* nur der Tipp */
-#define MK_CASE     1           /* Korpus: p Einlegeboeden, q Tueren */
-#define MK_DRAW     2           /* Korpus mit q Schubladen */
-#define MK_TABLE    3           /* Platte, vier Beine, Zargen */
-#define MK_CHAIR    4
-#define MK_BED      5           /* p Matratzen (2 = Etagenbett) */
-#define MK_SOFA     6
-#define MK_BOX      7           /* geschlossener Kasten */
-#define MK_SHELF    8           /* Bord mit zwei Winkeln */
-#define MK_PLATE    9           /* eine Platte (Bild, Spiegel, Uhr) */
-#define MK_CLOTH    10          /* Stoff (Teppich, Vorhang) */
-#define MK_FRAME    11          /* Fenster: Rahmen und Folie, p Sprossen */
-#define MK_DOOR     12
-#define MK_STAIR    13
-#define MK_LADDER   14
+#define MAKE_FREE     0           /* nur der Tipp */
+#define MAKE_CASE     1           /* Korpus: makeValueP Einlegeboeden,
+                                 * makeValueQ Tueren */
+#define MAKE_DRAWERS     2           /* Korpus mit makeValueQ Schubladen */
+#define MAKE_TABLE    3           /* Platte, vier Beine, Zargen */
+#define MAKE_CHAIR    4
+#define MAKE_BED      5           /* makeValueP Matratzen (2 = Etagenbett) */
+#define MAKE_SOFA     6
+#define MAKE_BOX      7           /* geschlossener Kasten */
+#define MAKE_SHELF    8           /* Bord mit zwei Winkeln */
+#define MAKE_PLATE    9           /* eine Platte (Bild, Spiegel, Uhr) */
+#define MAKE_CLOTH    10          /* Stoff (Teppich, Vorhang) */
+#define MAKE_FRAME    11          /* Fenster: Rahmen, Folie, makeValueP Sprossen */
+#define MAKE_DOOR     12
+#define MAKE_STAIR    13
+#define MAKE_LADDER   14
 
 /* Schalter eines Stuecks */
-#define SF_FLAT     0x01        /* im 3D-Bild nur von vorn, ohne Seiten */
-#define SF_HOLE     0x02        /* braucht einen Ausschnitt in der Rueckwand */
-#define SF_REAL     0x04        /* Groesse in wirklichen mm, nicht verkleinert */
-#define SF_LIGHT    0x08        /* Lampe: p Leuchtdioden */
-#define SF_POWER    0x10        /* Stromquelle: p Zehntelvolt, q = Nummer */
-#define SF_PART     0x20        /* Schalter, Verteiler */
-#define SF_ELEC     (SF_LIGHT | SF_POWER | SF_PART)
+#define SYMBOL_FLAG_FLAT     0x01        /* im 3D-Bild nur von vorn, ohne Seiten */
+#define SYMBOL_FLAG_HOLE     0x02        /* braucht einen Ausschnitt in der Rueckwand */
+#define SYMBOL_FLAG_REAL_MM     0x04        /* Groesse in wirklichen mm, nicht verkleinert */
+#define SYMBOL_FLAG_LIGHT    0x08        /* Lampe: makeValueP Leuchtdioden */
+#define SYMBOL_FLAG_POWER    0x10        /* Stromquelle: makeValueP Zehntelvolt,
+                                 * makeValueQ = Nummer der Quelle */
+#define SYMBOL_FLAG_ELECTRIC_PART     0x20        /* Schalter, Verteiler */
+#define SYMBOL_FLAG_ELECTRIC     (SYMBOL_FLAG_LIGHT | SYMBOL_FLAG_POWER | SYMBOL_FLAG_ELECTRIC_PART)
 
+/* makeValueP und makeValueQ bedeuten je nach makeKind und Schaltern
+ * Verschiedenes (siehe MAKE_- und SYMBOL_FLAG_-Kommentare oben);
+ * ausgewertet werden sie in gmoebel.goh und der Elektrik. Wo oben
+ * nichts steht, ist die Bedeutung im Code hier nicht dokumentiert
+ * und der Wert bleibt unveraendert stehen. */
 typedef struct {
-    byte cat;                   /* Gruppe wie in GPYCat */
-    byte place;                 /* P_... */
-    word w, h, d;               /* Breite, Hoehe, Tiefe: cm in Wirklichkeit,
-                                 * mit SF_REAL Millimeter am Modell */
-    byte make, p, q;            /* Bauweise MK_... mit zwei Werten */
-    byte flags;                 /* SF_... */
-    byte col;                   /* Farbe der Seiten im 3D-Bild */
-    const SymEl *el;            /* Ansicht von vorn */
-} SymDef;
+    byte category;                   /* Gruppe wie in GPYCat */
+    byte placeKind;                 /* PLACE_... */
+    word width, height, depth;               /* Breite, Hoehe, Tiefe: cm in Wirklichkeit,
+                                 * mit SYMBOL_FLAG_REAL_MM Millimeter am Modell */
+    byte makeKind, makeValueP, makeValueQ;            /* Bauweise MAKE_... mit zwei Werten */
+    byte symbolFlags;                 /* SYMBOL_FLAG_... */
+    byte sideColor;                   /* Farbe der Seiten im 3D-Bild */
+    const PlanElement *elements;            /* Ansicht von vorn */
+} CatalogPiece;
 
 /* Kurzschreibweise: linke, obere, rechte, untere Kante in Prozent, dann
  * die Fuellung. Spaetere Formen liegen ueber frueheren. */
-#define R(a,b,c,d,f)  { E_RECT, a, b, c, d, f }
-#define O(a,b,c,d,f)  { E_ROUND, a, b, c, d, f }
-#define E(a,b,c,d,f)  { E_ELL, a, b, c, d, f }
-#define L(a,b,c,d)    { E_LINE, a, b, c, d, C_NONE }
-#define S(a,b,c,d,n)  { E_ACROSS, a, b, c, d, n }
-#define BOX           { E_BOX, 0, 0, 100, 100, C_NONE }
-#define END           { E_END, 0, 0, 0, 0, 0 }
+#define RectElement(leftPercent,topPercent,rightPercent,bottomPercent,fillColor)  { ELEMENT_RECT, leftPercent, topPercent, rightPercent, bottomPercent, fillColor }
+#define RoundElement(leftPercent,topPercent,rightPercent,bottomPercent,fillColor)  { ELEMENT_ROUND, leftPercent, topPercent, rightPercent, bottomPercent, fillColor }
+#define EllipseElement(leftPercent,topPercent,rightPercent,bottomPercent,fillColor)  { ELEMENT_ELLIPSE, leftPercent, topPercent, rightPercent, bottomPercent, fillColor }
+#define LineElement(leftPercent,topPercent,rightPercent,bottomPercent)    { ELEMENT_LINE, leftPercent, topPercent, rightPercent, bottomPercent, COLOR_NONE }
+#define AcrossElement(leftPercent,topPercent,rightPercent,bottomPercent,lineCount)  { ELEMENT_ACROSS, leftPercent, topPercent, rightPercent, bottomPercent, lineCount }
+#define BoxElement           { ELEMENT_BOX, 0, 0, 100, 100, COLOR_NONE }
+#define EndElement           { ELEMENT_END, 0, 0, 0, 0, 0 }
 
 /* ---- Wohnen und Essen ---- */
-static const SymEl eSofa[] = {
-    BOX, O(4,0,96,70,C_SOFT), O(0,30,14,92,C_SOFT), O(86,30,100,92,C_SOFT),
-    R(14,50,50,72,C_CREAM), R(50,50,86,72,C_CREAM), R(12,72,88,92,C_SOFT),
-    R(4,92,10,100,C_DARKWOOD), R(90,92,96,100,C_DARKWOOD), END };
-static const SymEl eSessel[] = {
-    BOX, O(8,0,92,70,C_SOFT), O(0,36,22,92,C_SOFT), O(78,36,100,92,C_SOFT),
-    R(22,52,78,72,C_CREAM), R(20,72,80,92,C_SOFT), R(6,92,16,100,C_DARKWOOD),
-    R(84,92,94,100,C_DARKWOOD), END };
-static const SymEl eTisch[] = {
-    BOX, R(0,0,100,8,C_WOOD), R(8,8,92,20,C_WOOD), R(5,8,11,100,C_WOOD),
-    R(89,8,95,100,C_WOOD), END };
-static const SymEl eStuhl[] = {
-    BOX, R(4,0,16,100,C_WOOD), R(84,0,96,100,C_WOOD), R(16,6,84,14,C_WOOD),
-    R(16,20,84,28,C_WOOD), R(0,48,100,56,C_SOFT), END };
-static const SymEl eRegal[] = {
-    R(0,0,100,100,C_WOOD), R(6,4,94,22,C_CREAM), R(6,25,94,42,C_CREAM),
-    R(6,45,94,62,C_CREAM), R(6,65,94,81,C_CREAM), R(6,84,94,97,C_CREAM),
-    R(10,8,18,22,C_WARM), R(18,6,26,22,C_COLD), R(26,9,36,22,C_PLANT),
-    R(40,29,48,42,C_YELL), R(48,27,58,42,C_WARM), R(60,49,70,62,C_COLD),
-    R(70,47,78,62,C_CREAM), R(12,68,24,81,C_PLANT), R(24,70,36,81,C_WARM), END };
-static const SymEl eVitrine[] = {
-    R(0,0,100,100,C_DARKWOOD), R(6,5,48,66,C_WATER), R(52,5,94,66,C_WATER),
-    L(6,25,94,25), L(6,45,94,45), R(6,70,48,96,C_WOOD), R(52,70,94,96,C_WOOD),
-    E(43,80,47,84,C_YELL), E(53,80,57,84,C_YELL), END };
-static const SymEl eKomm[] = {
-    R(0,0,100,100,C_WOOD), R(5,8,95,34,C_CREAM), R(5,38,95,64,C_CREAM),
-    R(5,68,95,94,C_CREAM), E(26,18,32,25,C_DARKWOOD), E(68,18,74,25,C_DARKWOOD),
-    E(26,48,32,55,C_DARKWOOD), E(68,48,74,55,C_DARKWOOD), E(26,78,32,85,C_DARKWOOD),
-    E(68,78,74,85,C_DARKWOOD), END };
-static const SymEl eKamin[] = {
-    BOX, R(6,10,94,100,C_GRAY), R(0,0,100,10,C_WOOD), R(24,34,76,100,C_DARK),
-    R(32,88,68,94,C_DARKWOOD), R(6,50,24,51,C_DARK), R(76,50,94,51,C_DARK),
-    R(6,75,24,76,C_DARK), R(76,75,94,76,C_DARK), END };
-static const SymEl eStanduhr[] = {
-    BOX, R(6,0,94,28,C_DARKWOOD), R(16,28,84,84,C_DARKWOOD), R(6,84,94,100,C_DARKWOOD),
-    E(20,5,80,24,C_CREAM), L(50,14,50,7), L(50,14,66,16), R(32,34,68,78,C_WATER),
-    L(50,34,50,64), E(40,62,60,72,C_YELL), END };
-static const SymEl eKlavier[] = {
-    R(0,0,100,100,C_DARKWOOD), R(4,38,96,46,C_CREAM), S(4,38,96,46,16),
-    R(0,46,100,52,C_DARKWOOD), R(36,12,64,34,C_CREAM), R(8,56,92,92,C_DARKWOOD),
-    R(46,92,54,97,C_YELL), END };
-static const SymEl eTv[] = {
-    BOX, R(0,60,100,96,C_WOOD), R(4,64,48,92,C_CREAM), R(52,64,96,92,C_CREAM),
-    R(12,0,88,52,C_DARK), R(15,3,85,48,C_COLD), R(44,52,56,60,C_DARK),
-    R(6,96,12,100,C_DARKWOOD), R(88,96,94,100,C_DARKWOOD), END };
+static const PlanElement elementsSofa[] = {
+    BoxElement, RoundElement(4,0,96,70,COLOR_SOFT), RoundElement(0,30,14,92,COLOR_SOFT), RoundElement(86,30,100,92,COLOR_SOFT),
+    RectElement(14,50,50,72,COLOR_CREAM), RectElement(50,50,86,72,COLOR_CREAM), RectElement(12,72,88,92,COLOR_SOFT),
+    RectElement(4,92,10,100,COLOR_DARK_WOOD), RectElement(90,92,96,100,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsSessel[] = {
+    BoxElement, RoundElement(8,0,92,70,COLOR_SOFT), RoundElement(0,36,22,92,COLOR_SOFT), RoundElement(78,36,100,92,COLOR_SOFT),
+    RectElement(22,52,78,72,COLOR_CREAM), RectElement(20,72,80,92,COLOR_SOFT), RectElement(6,92,16,100,COLOR_DARK_WOOD),
+    RectElement(84,92,94,100,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsTisch[] = {
+    BoxElement, RectElement(0,0,100,8,COLOR_WOOD), RectElement(8,8,92,20,COLOR_WOOD), RectElement(5,8,11,100,COLOR_WOOD),
+    RectElement(89,8,95,100,COLOR_WOOD), EndElement };
+static const PlanElement elementsStuhl[] = {
+    BoxElement, RectElement(4,0,16,100,COLOR_WOOD), RectElement(84,0,96,100,COLOR_WOOD), RectElement(16,6,84,14,COLOR_WOOD),
+    RectElement(16,20,84,28,COLOR_WOOD), RectElement(0,48,100,56,COLOR_SOFT), EndElement };
+static const PlanElement elementsRegal[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(6,4,94,22,COLOR_CREAM), RectElement(6,25,94,42,COLOR_CREAM),
+    RectElement(6,45,94,62,COLOR_CREAM), RectElement(6,65,94,81,COLOR_CREAM), RectElement(6,84,94,97,COLOR_CREAM),
+    RectElement(10,8,18,22,COLOR_WARM), RectElement(18,6,26,22,COLOR_COLD), RectElement(26,9,36,22,COLOR_PLANT),
+    RectElement(40,29,48,42,COLOR_YELLOW), RectElement(48,27,58,42,COLOR_WARM), RectElement(60,49,70,62,COLOR_COLD),
+    RectElement(70,47,78,62,COLOR_CREAM), RectElement(12,68,24,81,COLOR_PLANT), RectElement(24,70,36,81,COLOR_WARM), EndElement };
+static const PlanElement elementsVitrine[] = {
+    RectElement(0,0,100,100,COLOR_DARK_WOOD), RectElement(6,5,48,66,COLOR_WATER), RectElement(52,5,94,66,COLOR_WATER),
+    LineElement(6,25,94,25), LineElement(6,45,94,45), RectElement(6,70,48,96,COLOR_WOOD), RectElement(52,70,94,96,COLOR_WOOD),
+    EllipseElement(43,80,47,84,COLOR_YELLOW), EllipseElement(53,80,57,84,COLOR_YELLOW), EndElement };
+static const PlanElement elementsKomm[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(5,8,95,34,COLOR_CREAM), RectElement(5,38,95,64,COLOR_CREAM),
+    RectElement(5,68,95,94,COLOR_CREAM), EllipseElement(26,18,32,25,COLOR_DARK_WOOD), EllipseElement(68,18,74,25,COLOR_DARK_WOOD),
+    EllipseElement(26,48,32,55,COLOR_DARK_WOOD), EllipseElement(68,48,74,55,COLOR_DARK_WOOD), EllipseElement(26,78,32,85,COLOR_DARK_WOOD),
+    EllipseElement(68,78,74,85,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsKamin[] = {
+    BoxElement, RectElement(6,10,94,100,COLOR_GRAY), RectElement(0,0,100,10,COLOR_WOOD), RectElement(24,34,76,100,COLOR_DARK),
+    RectElement(32,88,68,94,COLOR_DARK_WOOD), RectElement(6,50,24,51,COLOR_DARK), RectElement(76,50,94,51,COLOR_DARK),
+    RectElement(6,75,24,76,COLOR_DARK), RectElement(76,75,94,76,COLOR_DARK), EndElement };
+static const PlanElement elementsStanduhr[] = {
+    BoxElement, RectElement(6,0,94,28,COLOR_DARK_WOOD), RectElement(16,28,84,84,COLOR_DARK_WOOD), RectElement(6,84,94,100,COLOR_DARK_WOOD),
+    EllipseElement(20,5,80,24,COLOR_CREAM), LineElement(50,14,50,7), LineElement(50,14,66,16), RectElement(32,34,68,78,COLOR_WATER),
+    LineElement(50,34,50,64), EllipseElement(40,62,60,72,COLOR_YELLOW), EndElement };
+static const PlanElement elementsKlavier[] = {
+    RectElement(0,0,100,100,COLOR_DARK_WOOD), RectElement(4,38,96,46,COLOR_CREAM), AcrossElement(4,38,96,46,16),
+    RectElement(0,46,100,52,COLOR_DARK_WOOD), RectElement(36,12,64,34,COLOR_CREAM), RectElement(8,56,92,92,COLOR_DARK_WOOD),
+    RectElement(46,92,54,97,COLOR_YELLOW), EndElement };
+static const PlanElement elementsTv[] = {
+    BoxElement, RectElement(0,60,100,96,COLOR_WOOD), RectElement(4,64,48,92,COLOR_CREAM), RectElement(52,64,96,92,COLOR_CREAM),
+    RectElement(12,0,88,52,COLOR_DARK), RectElement(15,3,85,48,COLOR_COLD), RectElement(44,52,56,60,COLOR_DARK),
+    RectElement(6,96,12,100,COLOR_DARK_WOOD), RectElement(88,96,94,100,COLOR_DARK_WOOD), EndElement };
 /* ---- Kueche ---- */
-static const SymEl eHerd[] = {
-    R(0,0,100,100,C_WHT), R(0,0,100,5,C_DARK), E(10,9,20,17,C_DARK),
-    E(26,9,36,17,C_DARK), E(64,9,74,17,C_DARK), E(80,9,90,17,C_DARK),
-    R(10,26,90,72,C_DARK), R(16,32,84,64,C_YELL), R(10,78,90,96,C_WHT), END };
-static const SymEl eOfen[] = {
-    R(0,0,100,100,C_DARK), R(0,0,100,6,C_BLK), R(8,16,46,48,C_GRAY),
-    R(54,16,92,72,C_GRAY), R(12,22,42,42,C_WARM), R(8,54,46,72,C_GRAY),
-    R(4,78,96,82,C_YELL), END };
-static const SymEl eSpuele[] = {
-    BOX, R(0,20,100,100,C_WOOD), R(0,16,100,22,C_GRAY), R(48,2,52,16,C_GRAY),
-    R(48,2,62,5,C_GRAY), R(4,26,48,92,C_CREAM), R(52,26,96,92,C_CREAM),
-    E(42,34,46,40,C_DARKWOOD), E(54,34,58,40,C_DARKWOOD), END };
-static const SymEl eUnter[] = {
-    R(0,0,100,100,C_WOOD), R(0,0,100,6,C_DARKWOOD), R(4,10,48,92,C_CREAM),
-    R(52,10,96,92,C_CREAM), E(41,20,46,26,C_DARKWOOD), E(54,20,59,26,C_DARKWOOD), END };
-static const SymEl eHaenge[] = {
-    R(0,0,100,100,C_WOOD), R(4,6,48,94,C_CREAM), R(52,6,96,94,C_CREAM),
-    E(41,78,46,86,C_DARKWOOD), E(54,78,59,86,C_DARKWOOD), END };
-static const SymEl eKuehl[] = {
-    O(0,0,100,97,C_WHT), L(0,30,100,30), R(10,14,16,26,C_GRAY),
-    R(10,34,16,54,C_GRAY), R(8,97,20,100,C_DARK), R(80,97,92,100,C_DARK), END };
-static const SymEl eBuffet[] = {
-    BOX, R(4,0,96,52,C_WOOD), R(0,52,100,100,C_WOOD), R(0,50,100,54,C_DARKWOOD),
-    R(8,5,36,44,C_WATER), R(64,5,92,44,C_WATER), L(38,18,62,18), L(38,32,62,32),
-    R(5,60,48,94,C_CREAM), R(52,60,95,94,C_CREAM), E(43,70,47,75,C_DARKWOOD),
-    E(53,70,57,75,C_DARKWOOD), END };
-static const SymEl eWasch[] = {
-    R(0,0,100,100,C_WHT), L(0,16,100,16), E(74,3,86,13,C_GRAY),
-    R(8,4,34,12,C_GRAY), E(18,26,82,86,C_GRAY), E(26,33,74,79,C_WATER), END };
-static const SymEl eTeller[] = {
-    BOX, R(0,84,100,100,C_WOOD), E(4,10,28,84,C_WHT), E(10,28,22,66,C_COLD),
-    E(36,10,60,84,C_WHT), E(42,28,54,66,C_COLD), R(68,40,80,84,C_WARM),
-    R(84,40,96,84,C_YELL), END };
-/* ---- Schlafen und Kind ---- */
-static const SymEl eBett[] = {
-    BOX, R(0,0,5,100,C_WOOD), R(95,30,100,100,C_WOOD), R(5,66,95,84,C_WOOD),
-    R(5,48,95,66,C_WHT), O(6,34,26,52,C_CREAM), R(28,44,95,68,C_SOFT), END };
-static const SymEl eDoppel[] = {
-    BOX, R(0,0,5,100,C_DARKWOOD), R(95,34,100,100,C_DARKWOOD), R(5,68,95,86,C_DARKWOOD),
-    R(5,50,95,68,C_WHT), O(6,36,26,54,C_CREAM), R(28,44,95,70,C_PINK), END };
-static const SymEl eEtage[] = {
-    BOX, R(0,0,4,100,C_WOOD), R(96,0,100,100,C_WOOD), R(4,78,96,88,C_WOOD),
-    R(4,70,96,78,C_COLD), R(4,32,96,42,C_WOOD), R(4,24,96,32,C_WARM),
-    R(4,12,64,16,C_WOOD), R(72,8,75,100,C_WOOD), R(88,8,91,100,C_WOOD),
-    L(75,30,88,30), L(75,46,88,46), L(75,62,88,62), L(75,76,88,76), END };
-static const SymEl eGitter[] = {
-    BOX, R(0,0,5,100,C_CREAM), R(95,0,100,100,C_CREAM), R(5,58,95,70,C_PINK),
-    R(5,10,95,16,C_CREAM), R(5,70,95,80,C_CREAM), S(5,16,95,70,11), END };
-static const SymEl eWiege[] = {
-    BOX, E(4,76,96,100,C_WOOD), R(8,40,92,86,C_WOOD), O(8,0,36,60,C_WOOD),
-    R(36,30,92,44,C_CREAM), END };
-static const SymEl eKleider[] = {
-    BOX, R(2,4,98,96,C_WOOD), R(0,0,100,5,C_DARKWOOD), R(5,8,34,92,C_CREAM),
-    R(36,8,64,92,C_CREAM), R(66,8,95,92,C_CREAM), E(30,48,33,52,C_DARKWOOD),
-    E(60,48,63,52,C_DARKWOOD), E(67,48,70,52,C_DARKWOOD), R(4,96,10,100,C_DARKWOOD),
-    R(90,96,96,100,C_DARKWOOD), END };
-static const SymEl eNacht[] = {
-    R(0,0,100,100,C_WOOD), R(8,12,92,48,C_CREAM), R(8,54,92,92,C_CREAM),
-    E(44,26,56,36,C_DARKWOOD), E(44,68,56,78,C_DARKWOOD), END };
-static const SymEl eKiste[] = {
-    R(0,0,100,100,C_COLD), R(0,0,100,18,C_WARM), E(12,36,34,76,C_YELL),
-    E(40,36,62,76,C_WARM), E(68,36,90,76,C_PLANT), END };
-static const SymEl ePferd[] = {
-    BOX, E(0,84,100,100,C_WARM), E(18,38,74,68,C_WOOD), R(24,60,31,90,C_WOOD),
-    R(62,60,69,90,C_WOOD), O(62,12,78,52,C_WOOD), E(64,4,96,26,C_WOOD),
-    R(60,8,66,44,C_DARKWOOD), R(38,34,56,44,C_WARM), END };
+static const PlanElement elementsHerd[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(0,0,100,5,COLOR_DARK), EllipseElement(10,9,20,17,COLOR_DARK),
+    EllipseElement(26,9,36,17,COLOR_DARK), EllipseElement(64,9,74,17,COLOR_DARK), EllipseElement(80,9,90,17,COLOR_DARK),
+    RectElement(10,26,90,72,COLOR_DARK), RectElement(16,32,84,64,COLOR_YELLOW), RectElement(10,78,90,96,COLOR_WHITE), EndElement };
+static const PlanElement elementsOfen[] = {
+    RectElement(0,0,100,100,COLOR_DARK), RectElement(0,0,100,6,COLOR_BLACK), RectElement(8,16,46,48,COLOR_GRAY),
+    RectElement(54,16,92,72,COLOR_GRAY), RectElement(12,22,42,42,COLOR_WARM), RectElement(8,54,46,72,COLOR_GRAY),
+    RectElement(4,78,96,82,COLOR_YELLOW), EndElement };
+static const PlanElement elementsSpuele[] = {
+    BoxElement, RectElement(0,20,100,100,COLOR_WOOD), RectElement(0,16,100,22,COLOR_GRAY), RectElement(48,2,52,16,COLOR_GRAY),
+    RectElement(48,2,62,5,COLOR_GRAY), RectElement(4,26,48,92,COLOR_CREAM), RectElement(52,26,96,92,COLOR_CREAM),
+    EllipseElement(42,34,46,40,COLOR_DARK_WOOD), EllipseElement(54,34,58,40,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsUnter[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(0,0,100,6,COLOR_DARK_WOOD), RectElement(4,10,48,92,COLOR_CREAM),
+    RectElement(52,10,96,92,COLOR_CREAM), EllipseElement(41,20,46,26,COLOR_DARK_WOOD), EllipseElement(54,20,59,26,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsHaenge[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(4,6,48,94,COLOR_CREAM), RectElement(52,6,96,94,COLOR_CREAM),
+    EllipseElement(41,78,46,86,COLOR_DARK_WOOD), EllipseElement(54,78,59,86,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsKuehl[] = {
+    RoundElement(0,0,100,97,COLOR_WHITE), LineElement(0,30,100,30), RectElement(10,14,16,26,COLOR_GRAY),
+    RectElement(10,34,16,54,COLOR_GRAY), RectElement(8,97,20,100,COLOR_DARK), RectElement(80,97,92,100,COLOR_DARK), EndElement };
+static const PlanElement elementsBuffet[] = {
+    BoxElement, RectElement(4,0,96,52,COLOR_WOOD), RectElement(0,52,100,100,COLOR_WOOD), RectElement(0,50,100,54,COLOR_DARK_WOOD),
+    RectElement(8,5,36,44,COLOR_WATER), RectElement(64,5,92,44,COLOR_WATER), LineElement(38,18,62,18), LineElement(38,32,62,32),
+    RectElement(5,60,48,94,COLOR_CREAM), RectElement(52,60,95,94,COLOR_CREAM), EllipseElement(43,70,47,75,COLOR_DARK_WOOD),
+    EllipseElement(53,70,57,75,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsWasch[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), LineElement(0,16,100,16), EllipseElement(74,3,86,13,COLOR_GRAY),
+    RectElement(8,4,34,12,COLOR_GRAY), EllipseElement(18,26,82,86,COLOR_GRAY), EllipseElement(26,33,74,79,COLOR_WATER), EndElement };
+static const PlanElement elementsTeller[] = {
+    BoxElement, RectElement(0,84,100,100,COLOR_WOOD), EllipseElement(4,10,28,84,COLOR_WHITE), EllipseElement(10,28,22,66,COLOR_COLD),
+    EllipseElement(36,10,60,84,COLOR_WHITE), EllipseElement(42,28,54,66,COLOR_COLD), RectElement(68,40,80,84,COLOR_WARM),
+    RectElement(84,40,96,84,COLOR_YELLOW), EndElement };
+/* ---- Schlafen und FurnitureKind ---- */
+static const PlanElement elementsBett[] = {
+    BoxElement, RectElement(0,0,5,100,COLOR_WOOD), RectElement(95,30,100,100,COLOR_WOOD), RectElement(5,66,95,84,COLOR_WOOD),
+    RectElement(5,48,95,66,COLOR_WHITE), RoundElement(6,34,26,52,COLOR_CREAM), RectElement(28,44,95,68,COLOR_SOFT), EndElement };
+static const PlanElement elementsDoppel[] = {
+    BoxElement, RectElement(0,0,5,100,COLOR_DARK_WOOD), RectElement(95,34,100,100,COLOR_DARK_WOOD), RectElement(5,68,95,86,COLOR_DARK_WOOD),
+    RectElement(5,50,95,68,COLOR_WHITE), RoundElement(6,36,26,54,COLOR_CREAM), RectElement(28,44,95,70,COLOR_PINK), EndElement };
+static const PlanElement elementsEtage[] = {
+    BoxElement, RectElement(0,0,4,100,COLOR_WOOD), RectElement(96,0,100,100,COLOR_WOOD), RectElement(4,78,96,88,COLOR_WOOD),
+    RectElement(4,70,96,78,COLOR_COLD), RectElement(4,32,96,42,COLOR_WOOD), RectElement(4,24,96,32,COLOR_WARM),
+    RectElement(4,12,64,16,COLOR_WOOD), RectElement(72,8,75,100,COLOR_WOOD), RectElement(88,8,91,100,COLOR_WOOD),
+    LineElement(75,30,88,30), LineElement(75,46,88,46), LineElement(75,62,88,62), LineElement(75,76,88,76), EndElement };
+static const PlanElement elementsGitter[] = {
+    BoxElement, RectElement(0,0,5,100,COLOR_CREAM), RectElement(95,0,100,100,COLOR_CREAM), RectElement(5,58,95,70,COLOR_PINK),
+    RectElement(5,10,95,16,COLOR_CREAM), RectElement(5,70,95,80,COLOR_CREAM), AcrossElement(5,16,95,70,11), EndElement };
+static const PlanElement elementsWiege[] = {
+    BoxElement, EllipseElement(4,76,96,100,COLOR_WOOD), RectElement(8,40,92,86,COLOR_WOOD), RoundElement(8,0,36,60,COLOR_WOOD),
+    RectElement(36,30,92,44,COLOR_CREAM), EndElement };
+static const PlanElement elementsKleider[] = {
+    BoxElement, RectElement(2,4,98,96,COLOR_WOOD), RectElement(0,0,100,5,COLOR_DARK_WOOD), RectElement(5,8,34,92,COLOR_CREAM),
+    RectElement(36,8,64,92,COLOR_CREAM), RectElement(66,8,95,92,COLOR_CREAM), EllipseElement(30,48,33,52,COLOR_DARK_WOOD),
+    EllipseElement(60,48,63,52,COLOR_DARK_WOOD), EllipseElement(67,48,70,52,COLOR_DARK_WOOD), RectElement(4,96,10,100,COLOR_DARK_WOOD),
+    RectElement(90,96,96,100,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsNacht[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(8,12,92,48,COLOR_CREAM), RectElement(8,54,92,92,COLOR_CREAM),
+    EllipseElement(44,26,56,36,COLOR_DARK_WOOD), EllipseElement(44,68,56,78,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsKiste[] = {
+    RectElement(0,0,100,100,COLOR_COLD), RectElement(0,0,100,18,COLOR_WARM), EllipseElement(12,36,34,76,COLOR_YELLOW),
+    EllipseElement(40,36,62,76,COLOR_WARM), EllipseElement(68,36,90,76,COLOR_PLANT), EndElement };
+static const PlanElement elementsPferd[] = {
+    BoxElement, EllipseElement(0,84,100,100,COLOR_WARM), EllipseElement(18,38,74,68,COLOR_WOOD), RectElement(24,60,31,90,COLOR_WOOD),
+    RectElement(62,60,69,90,COLOR_WOOD), RoundElement(62,12,78,52,COLOR_WOOD), EllipseElement(64,4,96,26,COLOR_WOOD),
+    RectElement(60,8,66,44,COLOR_DARK_WOOD), RectElement(38,34,56,44,COLOR_WARM), EndElement };
 /* ---- Bad und Flur ---- */
-static const SymEl eWanne[] = {
-    BOX, O(3,10,97,90,C_WHT), R(0,4,100,18,C_WHT), R(12,88,20,100,C_GRAY),
-    R(80,88,88,100,C_GRAY), R(86,0,89,6,C_GRAY), END };
-static const SymEl eWaschb[] = {
-    BOX, R(40,24,60,100,C_WHT), O(0,10,100,32,C_WHT), R(46,0,54,10,C_GRAY), END };
-static const SymEl eWc[] = {
-    BOX, R(10,0,90,40,C_WHT), O(0,44,100,66,C_WHT), R(6,40,94,48,C_GRAY),
-    R(24,64,76,100,C_WHT), E(44,6,56,12,C_GRAY), END };
-static const SymEl eDusche[] = {
-    R(0,0,100,100,C_WATER), R(0,0,4,100,C_GRAY), R(96,0,100,100,C_GRAY),
-    R(0,94,100,100,C_WHT), R(48,6,52,30,C_GRAY), R(36,6,64,10,C_GRAY),
-    L(50,0,50,94), END };
-static const SymEl eGarder[] = {
-    R(0,0,100,100,C_WOOD), E(10,40,18,60,C_YELL), E(34,40,42,60,C_YELL),
-    E(58,40,66,60,C_YELL), E(82,40,90,60,C_YELL), END };
-static const SymEl eSchuh[] = {
-    R(0,0,100,100,C_WOOD), R(5,10,95,48,C_CREAM), R(5,56,95,94,C_CREAM),
-    O(12,32,30,48,C_WARM), O(36,32,54,48,C_WARM), O(56,78,74,94,C_DARK), END };
+static const PlanElement elementsWanne[] = {
+    BoxElement, RoundElement(3,10,97,90,COLOR_WHITE), RectElement(0,4,100,18,COLOR_WHITE), RectElement(12,88,20,100,COLOR_GRAY),
+    RectElement(80,88,88,100,COLOR_GRAY), RectElement(86,0,89,6,COLOR_GRAY), EndElement };
+static const PlanElement elementsWaschb[] = {
+    BoxElement, RectElement(40,24,60,100,COLOR_WHITE), RoundElement(0,10,100,32,COLOR_WHITE), RectElement(46,0,54,10,COLOR_GRAY), EndElement };
+static const PlanElement elementsWc[] = {
+    BoxElement, RectElement(10,0,90,40,COLOR_WHITE), RoundElement(0,44,100,66,COLOR_WHITE), RectElement(6,40,94,48,COLOR_GRAY),
+    RectElement(24,64,76,100,COLOR_WHITE), EllipseElement(44,6,56,12,COLOR_GRAY), EndElement };
+static const PlanElement elementsDusche[] = {
+    RectElement(0,0,100,100,COLOR_WATER), RectElement(0,0,4,100,COLOR_GRAY), RectElement(96,0,100,100,COLOR_GRAY),
+    RectElement(0,94,100,100,COLOR_WHITE), RectElement(48,6,52,30,COLOR_GRAY), RectElement(36,6,64,10,COLOR_GRAY),
+    LineElement(50,0,50,94), EndElement };
+static const PlanElement elementsGarder[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), EllipseElement(10,40,18,60,COLOR_YELLOW), EllipseElement(34,40,42,60,COLOR_YELLOW),
+    EllipseElement(58,40,66,60,COLOR_YELLOW), EllipseElement(82,40,90,60,COLOR_YELLOW), EndElement };
+static const PlanElement elementsSchuh[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(5,10,95,48,COLOR_CREAM), RectElement(5,56,95,94,COLOR_CREAM),
+    RoundElement(12,32,30,48,COLOR_WARM), RoundElement(36,32,54,48,COLOR_WARM), RoundElement(56,78,74,94,COLOR_DARK), EndElement };
 /* ---- Deko und Bewohner ---- */
-static const SymEl eBild[] = {
-    R(0,0,100,100,C_YELL), R(10,12,90,88,C_WATER), R(10,60,90,88,C_PLANT),
-    E(62,20,78,42,C_YELL), END };
-static const SymEl eSpiegel[] = {
-    O(0,0,100,100,C_YELL), O(10,7,90,93,C_WATER), L(26,40,56,18), END };
-static const SymEl eUhr[] = {
-    E(0,0,100,100,C_WHT), L(50,50,50,14), L(50,50,74,60), END };
-static const SymEl eTeppich[] = { R(0,0,100,100,C_WARM), END };
-static const SymEl ePflanze[] = {
-    BOX, E(0,16,56,54,C_PLANT), E(44,8,100,48,C_PLANT), E(24,0,76,40,C_PLANT),
-    R(47,40,53,72,C_DARKWOOD), R(28,70,72,78,C_WARM), R(32,78,68,100,C_WARM), END };
-static const SymEl eBlumen[] = {
-    BOX, R(0,50,100,100,C_WOOD), E(2,20,22,58,C_PLANT), E(28,20,48,58,C_PLANT),
-    E(54,20,74,58,C_PLANT), E(78,20,98,58,C_PLANT), E(8,2,20,32,C_WARM),
-    E(34,2,46,32,C_YELL), E(58,2,70,32,C_WARM), E(82,2,94,32,C_YELL), END };
-static const SymEl eVorhang[] = {
-    BOX, R(4,4,26,100,C_PINK), R(74,4,96,100,C_PINK), S(4,4,26,100,3),
-    S(74,4,96,100,3), R(0,0,100,4,C_DARKWOOD), END };
-static const SymEl eFrau[] = {
-    BOX, R(36,74,46,98,C_SKIN), R(54,74,64,98,C_SKIN), O(22,17,78,50,C_WARM),
-    R(20,46,80,78,C_WARM), R(6,22,20,54,C_SKIN), R(80,22,94,54,C_SKIN),
-    E(22,0,78,18,C_DARKWOOD), E(30,3,70,17,C_SKIN), END };
-static const SymEl eMann[] = {
-    BOX, R(24,52,46,98,C_COLD), R(54,52,76,98,C_COLD), O(18,16,82,55,C_PLANT),
-    R(4,20,18,56,C_PLANT), R(82,20,96,56,C_PLANT), E(28,0,72,15,C_DARKWOOD),
-    E(32,3,68,16,C_SKIN), END };
-static const SymEl eKind[] = {
-    BOX, R(26,64,46,98,C_COLD), R(54,64,74,98,C_COLD), O(18,24,82,66,C_YELL),
-    R(2,28,18,60,C_YELL), R(82,28,98,60,C_YELL), E(16,0,84,24,C_DARKWOOD),
-    E(24,5,76,24,C_SKIN), END };
-static const SymEl eHund[] = {
-    BOX, O(14,34,76,72,C_DARKWOOD), R(18,66,28,100,C_DARKWOOD), R(62,66,72,100,C_DARKWOOD),
-    E(62,4,100,44,C_DARKWOOD), E(60,10,72,40,C_DARK), E(82,16,87,22,C_BLK),
-    R(2,20,18,42,C_DARKWOOD), END };
+static const PlanElement elementsBild[] = {
+    RectElement(0,0,100,100,COLOR_YELLOW), RectElement(10,12,90,88,COLOR_WATER), RectElement(10,60,90,88,COLOR_PLANT),
+    EllipseElement(62,20,78,42,COLOR_YELLOW), EndElement };
+static const PlanElement elementsSpiegel[] = {
+    RoundElement(0,0,100,100,COLOR_YELLOW), RoundElement(10,7,90,93,COLOR_WATER), LineElement(26,40,56,18), EndElement };
+static const PlanElement elementsUhr[] = {
+    EllipseElement(0,0,100,100,COLOR_WHITE), LineElement(50,50,50,14), LineElement(50,50,74,60), EndElement };
+static const PlanElement elementsTeppich[] = { RectElement(0,0,100,100,COLOR_WARM), EndElement };
+static const PlanElement elementsPflanze[] = {
+    BoxElement, EllipseElement(0,16,56,54,COLOR_PLANT), EllipseElement(44,8,100,48,COLOR_PLANT), EllipseElement(24,0,76,40,COLOR_PLANT),
+    RectElement(47,40,53,72,COLOR_DARK_WOOD), RectElement(28,70,72,78,COLOR_WARM), RectElement(32,78,68,100,COLOR_WARM), EndElement };
+static const PlanElement elementsBlumen[] = {
+    BoxElement, RectElement(0,50,100,100,COLOR_WOOD), EllipseElement(2,20,22,58,COLOR_PLANT), EllipseElement(28,20,48,58,COLOR_PLANT),
+    EllipseElement(54,20,74,58,COLOR_PLANT), EllipseElement(78,20,98,58,COLOR_PLANT), EllipseElement(8,2,20,32,COLOR_WARM),
+    EllipseElement(34,2,46,32,COLOR_YELLOW), EllipseElement(58,2,70,32,COLOR_WARM), EllipseElement(82,2,94,32,COLOR_YELLOW), EndElement };
+static const PlanElement elementsVorhang[] = {
+    BoxElement, RectElement(4,4,26,100,COLOR_PINK), RectElement(74,4,96,100,COLOR_PINK), AcrossElement(4,4,26,100,3),
+    AcrossElement(74,4,96,100,3), RectElement(0,0,100,4,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsFrau[] = {
+    BoxElement, RectElement(36,74,46,98,COLOR_SKIN), RectElement(54,74,64,98,COLOR_SKIN), RoundElement(22,17,78,50,COLOR_WARM),
+    RectElement(20,46,80,78,COLOR_WARM), RectElement(6,22,20,54,COLOR_SKIN), RectElement(80,22,94,54,COLOR_SKIN),
+    EllipseElement(22,0,78,18,COLOR_DARK_WOOD), EllipseElement(30,3,70,17,COLOR_SKIN), EndElement };
+static const PlanElement elementsMann[] = {
+    BoxElement, RectElement(24,52,46,98,COLOR_COLD), RectElement(54,52,76,98,COLOR_COLD), RoundElement(18,16,82,55,COLOR_PLANT),
+    RectElement(4,20,18,56,COLOR_PLANT), RectElement(82,20,96,56,COLOR_PLANT), EllipseElement(28,0,72,15,COLOR_DARK_WOOD),
+    EllipseElement(32,3,68,16,COLOR_SKIN), EndElement };
+static const PlanElement elementsKind[] = {
+    BoxElement, RectElement(26,64,46,98,COLOR_COLD), RectElement(54,64,74,98,COLOR_COLD), RoundElement(18,24,82,66,COLOR_YELLOW),
+    RectElement(2,28,18,60,COLOR_YELLOW), RectElement(82,28,98,60,COLOR_YELLOW), EllipseElement(16,0,84,24,COLOR_DARK_WOOD),
+    EllipseElement(24,5,76,24,COLOR_SKIN), EndElement };
+static const PlanElement elementsHund[] = {
+    BoxElement, RoundElement(14,34,76,72,COLOR_DARK_WOOD), RectElement(18,66,28,100,COLOR_DARK_WOOD), RectElement(62,66,72,100,COLOR_DARK_WOOD),
+    EllipseElement(62,4,100,44,COLOR_DARK_WOOD), EllipseElement(60,10,72,40,COLOR_DARK), EllipseElement(82,16,87,22,COLOR_BLACK),
+    RectElement(2,20,18,42,COLOR_DARK_WOOD), EndElement };
 /* ---- Fenster, Tueren, Treppen ---- */
-static const SymEl eFenster[] = {
-    R(0,0,100,100,C_WHT), R(8,7,92,93,C_WATER), R(47,7,53,93,C_WHT), END };
-static const SymEl eSprosse[] = {
-    R(0,0,100,100,C_WHT), R(6,5,94,95,C_WATER), R(48,5,52,95,C_WHT),
-    R(6,33,94,36,C_WHT), R(6,64,94,67,C_WHT), END };
-static const SymEl eBreit[] = {
-    R(0,0,100,100,C_WHT), R(4,6,33,94,C_WATER), R(36,6,64,94,C_WATER),
-    R(67,6,96,94,C_WATER), END };
-static const SymEl eHaustuer[] = {
-    R(0,0,100,100,C_WHT), R(8,4,92,100,C_COLD), R(22,12,78,38,C_WATER),
-    L(50,12,50,38), R(22,48,78,90,C_COLD), E(80,50,88,54,C_YELL), END };
-static const SymEl eZimmer[] = {
-    R(0,0,100,100,C_WOOD), R(8,4,92,100,C_CREAM), R(20,12,80,44,C_CREAM),
-    R(20,54,80,92,C_CREAM), E(80,50,88,54,C_YELL), END };
-static const SymEl eTerr[] = {
-    R(0,0,100,100,C_WHT), R(5,4,48,94,C_WATER), R(52,4,95,94,C_WATER),
-    R(45,50,47,58,C_GRAY), R(53,50,55,58,C_GRAY), END };
-static const SymEl eTreppe[] = {
-    BOX, R(0,90,100,100,C_WOOD), R(10,80,100,90,C_WOOD), R(20,70,100,80,C_WOOD),
-    R(30,60,100,70,C_WOOD), R(40,50,100,60,C_WOOD), R(50,40,100,50,C_WOOD),
-    R(60,30,100,40,C_WOOD), R(70,20,100,30,C_WOOD), R(80,10,100,20,C_WOOD),
-    R(90,0,100,10,C_WOOD), END };
-static const SymEl eLeiter[] = {
-    BOX, R(0,0,14,100,C_WOOD), R(86,0,100,100,C_WOOD), R(14,8,86,11,C_WOOD),
-    R(14,22,86,25,C_WOOD), R(14,36,86,39,C_WOOD), R(14,50,86,53,C_WOOD),
-    R(14,64,86,67,C_WOOD), R(14,78,86,81,C_WOOD), R(14,92,86,95,C_WOOD), END };
-static const SymEl eGelaender[] = {
-    BOX, R(0,0,100,8,C_WOOD), R(0,88,100,94,C_WOOD), S(0,8,100,88,14),
-    R(0,0,4,100,C_WOOD), R(96,0,100,100,C_WOOD), END };
+static const PlanElement elementsFenster[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(8,7,92,93,COLOR_WATER), RectElement(47,7,53,93,COLOR_WHITE), EndElement };
+static const PlanElement elementsSprosse[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(6,5,94,95,COLOR_WATER), RectElement(48,5,52,95,COLOR_WHITE),
+    RectElement(6,33,94,36,COLOR_WHITE), RectElement(6,64,94,67,COLOR_WHITE), EndElement };
+static const PlanElement elementsBreit[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(4,6,33,94,COLOR_WATER), RectElement(36,6,64,94,COLOR_WATER),
+    RectElement(67,6,96,94,COLOR_WATER), EndElement };
+static const PlanElement elementsHaustuer[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(8,4,92,100,COLOR_COLD), RectElement(22,12,78,38,COLOR_WATER),
+    LineElement(50,12,50,38), RectElement(22,48,78,90,COLOR_COLD), EllipseElement(80,50,88,54,COLOR_YELLOW), EndElement };
+static const PlanElement elementsZimmer[] = {
+    RectElement(0,0,100,100,COLOR_WOOD), RectElement(8,4,92,100,COLOR_CREAM), RectElement(20,12,80,44,COLOR_CREAM),
+    RectElement(20,54,80,92,COLOR_CREAM), EllipseElement(80,50,88,54,COLOR_YELLOW), EndElement };
+static const PlanElement elementsTerr[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(5,4,48,94,COLOR_WATER), RectElement(52,4,95,94,COLOR_WATER),
+    RectElement(45,50,47,58,COLOR_GRAY), RectElement(53,50,55,58,COLOR_GRAY), EndElement };
+static const PlanElement elementsTreppe[] = {
+    BoxElement, RectElement(0,90,100,100,COLOR_WOOD), RectElement(10,80,100,90,COLOR_WOOD), RectElement(20,70,100,80,COLOR_WOOD),
+    RectElement(30,60,100,70,COLOR_WOOD), RectElement(40,50,100,60,COLOR_WOOD), RectElement(50,40,100,50,COLOR_WOOD),
+    RectElement(60,30,100,40,COLOR_WOOD), RectElement(70,20,100,30,COLOR_WOOD), RectElement(80,10,100,20,COLOR_WOOD),
+    RectElement(90,0,100,10,COLOR_WOOD), EndElement };
+static const PlanElement elementsLeiter[] = {
+    BoxElement, RectElement(0,0,14,100,COLOR_WOOD), RectElement(86,0,100,100,COLOR_WOOD), RectElement(14,8,86,11,COLOR_WOOD),
+    RectElement(14,22,86,25,COLOR_WOOD), RectElement(14,36,86,39,COLOR_WOOD), RectElement(14,50,86,53,COLOR_WOOD),
+    RectElement(14,64,86,67,COLOR_WOOD), RectElement(14,78,86,81,COLOR_WOOD), RectElement(14,92,86,95,COLOR_WOOD), EndElement };
+static const PlanElement elementsGelaender[] = {
+    BoxElement, RectElement(0,0,100,8,COLOR_WOOD), RectElement(0,88,100,94,COLOR_WOOD), AcrossElement(0,8,100,88,14),
+    RectElement(0,0,4,100,COLOR_WOOD), RectElement(96,0,100,100,COLOR_WOOD), EndElement };
 /* ---- Elektrik ---- */
-static const SymEl eDecke[] = {
-    BOX, L(50,0,50,50), E(32,56,68,100,C_YELL), O(0,44,100,78,C_CREAM), END };
-static const SymEl eKron[] = {
-    BOX, L(50,0,50,60), E(8,58,92,88,C_NONE), E(42,60,58,84,C_YELL),
-    E(0,40,14,64,C_YELL), E(22,46,36,70,C_YELL), E(43,30,57,54,C_YELL),
-    E(64,46,78,70,C_YELL), E(86,40,100,64,C_YELL), E(45,88,55,100,C_WATER), END };
-static const SymEl eSteh[] = {
-    BOX, R(47,18,53,96,C_YELL), O(2,0,98,24,C_CREAM), E(20,94,80,100,C_YELL), END };
-static const SymEl eTischl[] = {
-    BOX, R(44,48,56,90,C_YELL), O(0,0,100,54,C_CREAM), E(18,84,82,100,C_YELL), END };
-static const SymEl eWandl[] = {
-    BOX, R(38,40,62,100,C_YELL), O(0,0,100,62,C_CREAM), END };
-static const SymEl eFeuer[] = {
-    BOX, E(10,24,50,96,C_WARM), E(34,0,72,96,C_YELL), E(54,28,92,96,C_WARM),
-    R(4,86,96,100,C_DARKWOOD), END };
-static const SymEl eLeiste[] = {
-    R(0,0,100,100,C_WHT), E(6,10,14,90,C_YELL), E(26,10,34,90,C_YELL),
-    E(46,10,54,90,C_YELL), E(66,10,74,90,C_YELL), E(86,10,94,90,C_YELL), END };
-static const SymEl eKette[] = {
-    BOX, L(0,10,25,50), L(25,50,50,60), L(50,60,75,50), L(75,50,100,10),
-    E(0,20,6,55,C_YELL), E(18,50,24,85,C_WARM), E(36,58,42,95,C_YELL),
-    E(56,58,62,95,C_COLD), E(74,50,80,85,C_YELL), E(94,20,100,55,C_WARM), END };
-static const SymEl eLaterne[] = {
-    BOX, R(20,20,80,86,C_YELL), R(8,12,92,22,C_DARK), R(34,0,66,12,C_DARK),
-    R(14,86,86,94,C_DARK), L(50,22,50,86), R(40,94,60,100,C_DARK), END };
-static const SymEl eSchalter[] = {
-    R(0,0,100,100,C_WHT), R(28,16,72,84,C_WARM), L(28,50,72,50), END };
-static const SymEl eBatt[] = {
-    R(0,0,100,100,C_DARK), O(8,8,92,32,C_YELL), O(8,38,92,62,C_YELL),
-    O(8,68,92,92,C_YELL), END };
-static const SymEl eUsb[] = {
-    R(0,0,100,100,C_GRAY), R(16,26,84,74,C_DARK), R(26,44,74,58,C_WHT), END };
-static const SymEl eBuchse[] = {
-    R(0,0,100,100,C_GRAY), E(16,16,84,84,C_DARK), E(42,42,58,58,C_YELL), END };
-static const SymEl eVert[] = {
-    R(0,0,100,100,C_WHT), E(6,20,22,80,C_GRAY), E(30,20,46,80,C_GRAY),
-    E(54,20,70,80,C_GRAY), E(78,20,94,80,C_GRAY), END };
+static const PlanElement elementsDecke[] = {
+    BoxElement, LineElement(50,0,50,50), EllipseElement(32,56,68,100,COLOR_YELLOW), RoundElement(0,44,100,78,COLOR_CREAM), EndElement };
+static const PlanElement elementsKron[] = {
+    BoxElement, LineElement(50,0,50,60), EllipseElement(8,58,92,88,COLOR_NONE), EllipseElement(42,60,58,84,COLOR_YELLOW),
+    EllipseElement(0,40,14,64,COLOR_YELLOW), EllipseElement(22,46,36,70,COLOR_YELLOW), EllipseElement(43,30,57,54,COLOR_YELLOW),
+    EllipseElement(64,46,78,70,COLOR_YELLOW), EllipseElement(86,40,100,64,COLOR_YELLOW), EllipseElement(45,88,55,100,COLOR_WATER), EndElement };
+static const PlanElement elementsSteh[] = {
+    BoxElement, RectElement(47,18,53,96,COLOR_YELLOW), RoundElement(2,0,98,24,COLOR_CREAM), EllipseElement(20,94,80,100,COLOR_YELLOW), EndElement };
+static const PlanElement elementsTischl[] = {
+    BoxElement, RectElement(44,48,56,90,COLOR_YELLOW), RoundElement(0,0,100,54,COLOR_CREAM), EllipseElement(18,84,82,100,COLOR_YELLOW), EndElement };
+static const PlanElement elementsWandl[] = {
+    BoxElement, RectElement(38,40,62,100,COLOR_YELLOW), RoundElement(0,0,100,62,COLOR_CREAM), EndElement };
+static const PlanElement elementsFeuer[] = {
+    BoxElement, EllipseElement(10,24,50,96,COLOR_WARM), EllipseElement(34,0,72,96,COLOR_YELLOW), EllipseElement(54,28,92,96,COLOR_WARM),
+    RectElement(4,86,96,100,COLOR_DARK_WOOD), EndElement };
+static const PlanElement elementsLeiste[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), EllipseElement(6,10,14,90,COLOR_YELLOW), EllipseElement(26,10,34,90,COLOR_YELLOW),
+    EllipseElement(46,10,54,90,COLOR_YELLOW), EllipseElement(66,10,74,90,COLOR_YELLOW), EllipseElement(86,10,94,90,COLOR_YELLOW), EndElement };
+static const PlanElement elementsKette[] = {
+    BoxElement, LineElement(0,10,25,50), LineElement(25,50,50,60), LineElement(50,60,75,50), LineElement(75,50,100,10),
+    EllipseElement(0,20,6,55,COLOR_YELLOW), EllipseElement(18,50,24,85,COLOR_WARM), EllipseElement(36,58,42,95,COLOR_YELLOW),
+    EllipseElement(56,58,62,95,COLOR_COLD), EllipseElement(74,50,80,85,COLOR_YELLOW), EllipseElement(94,20,100,55,COLOR_WARM), EndElement };
+static const PlanElement elementsLaterne[] = {
+    BoxElement, RectElement(20,20,80,86,COLOR_YELLOW), RectElement(8,12,92,22,COLOR_DARK), RectElement(34,0,66,12,COLOR_DARK),
+    RectElement(14,86,86,94,COLOR_DARK), LineElement(50,22,50,86), RectElement(40,94,60,100,COLOR_DARK), EndElement };
+static const PlanElement elementsSchalter[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), RectElement(28,16,72,84,COLOR_WARM), LineElement(28,50,72,50), EndElement };
+static const PlanElement elementsBatt[] = {
+    RectElement(0,0,100,100,COLOR_DARK), RoundElement(8,8,92,32,COLOR_YELLOW), RoundElement(8,38,92,62,COLOR_YELLOW),
+    RoundElement(8,68,92,92,COLOR_YELLOW), EndElement };
+static const PlanElement elementsUsb[] = {
+    RectElement(0,0,100,100,COLOR_GRAY), RectElement(16,26,84,74,COLOR_DARK), RectElement(26,44,74,58,COLOR_WHITE), EndElement };
+static const PlanElement elementsBuchse[] = {
+    RectElement(0,0,100,100,COLOR_GRAY), EllipseElement(16,16,84,84,COLOR_DARK), EllipseElement(42,42,58,58,COLOR_YELLOW), EndElement };
+static const PlanElement elementsVert[] = {
+    RectElement(0,0,100,100,COLOR_WHITE), EllipseElement(6,20,22,80,COLOR_GRAY), EllipseElement(30,20,46,80,COLOR_GRAY),
+    EllipseElement(54,20,70,80,COLOR_GRAY), EllipseElement(78,20,94,80,COLOR_GRAY), EndElement };
 
-static const SymDef syms[] = {
-  /* Gruppe, Platz,   B    H    T   Bauweise  p  q  Schalter  Seiten   Ansicht */
-    { 0, P_FLOOR,   180,  80,  85, MK_SOFA,   0, 0, 0,       C_SOFT,  eSofa },
-    { 0, P_FLOOR,    85,  90,  85, MK_SOFA,   0, 0, 0,       C_SOFT,  eSessel },
-    { 0, P_MID,     110,  45,  60, MK_TABLE,  0, 0, SF_FLAT, C_WOOD,  eTisch },
-    { 0, P_MID,     140,  75,  85, MK_TABLE,  0, 0, SF_FLAT, C_WOOD,  eTisch },
-    { 0, P_MID,      45,  90,  45, MK_CHAIR,  0, 0, SF_FLAT, C_WOOD,  eStuhl },
-    { 0, P_FLOOR,   120,  45,  35, MK_TABLE,  0, 0, SF_FLAT, C_WOOD,  eTisch },
-    { 0, P_FLOOR,    90, 200,  30, MK_CASE,   4, 0, 0,       C_WOOD,  eRegal },
-    { 0, P_FLOOR,   100, 190,  40, MK_CASE,   3, 2, 0,       C_DARKWOOD, eVitrine },
-    { 0, P_FLOOR,   100,  85,  45, MK_DRAW,   0, 3, 0,       C_WOOD,  eKomm },
-    { 0, P_FLOOR,   120, 110,  40, MK_BOX,    0, 0, 0,       C_GRAY,  eKamin },
-    { 0, P_FLOOR,    45, 200,  30, MK_BOX,    0, 0, 0,       C_DARKWOOD, eStanduhr },
-    { 0, P_FLOOR,   150, 125,  60, MK_BOX,    0, 0, 0,       C_DARKWOOD, eKlavier },
-    { 0, P_FLOOR,   140, 100,  40, MK_CASE,   1, 2, SF_FLAT, C_WOOD,  eTv },
-    { 1, P_FLOOR,    60,  90,  60, MK_BOX,    0, 0, 0,       C_WHT,   eHerd },
-    { 1, P_FLOOR,    90,  85,  60, MK_BOX,    0, 0, 0,       C_DARK,  eOfen },
-    { 1, P_FLOOR,   100, 100,  60, MK_CASE,   1, 2, SF_FLAT, C_WOOD,  eSpuele },
-    { 1, P_FLOOR,    80,  90,  60, MK_CASE,   1, 2, 0,       C_WOOD,  eUnter },
-    { 1, P_WALL,     80,  60,  35, MK_CASE,   1, 2, 0,       C_WOOD,  eHaenge },
-    { 1, P_FLOOR,    60, 170,  60, MK_BOX,    0, 0, 0,       C_WHT,   eKuehl },
-    { 1, P_FLOOR,   120, 200,  50, MK_CASE,   3, 4, 0,       C_WOOD,  eBuffet },
-    { 1, P_FLOOR,    60,  85,  60, MK_BOX,    0, 0, 0,       C_WHT,   eWasch },
-    { 1, P_WALL,     90,  30,  20, MK_SHELF,  0, 0, SF_FLAT, C_WOOD,  eTeller },
-    { 2, P_FLOOR,   205,  80,  95, MK_BED,    1, 0, SF_FLAT, C_WOOD,  eBett },
-    { 2, P_FLOOR,   205,  90, 165, MK_BED,    1, 0, SF_FLAT, C_DARKWOOD, eDoppel },
-    { 2, P_FLOOR,   205, 165,  95, MK_BED,    2, 0, SF_FLAT, C_WOOD,  eEtage },
-    { 2, P_FLOOR,   125,  90,  70, MK_BED,    1, 0, SF_FLAT, C_CREAM, eGitter },
-    { 2, P_MID,      80,  70,  45, MK_BED,    1, 0, SF_FLAT, C_WOOD,  eWiege },
-    { 2, P_FLOOR,   150, 205,  60, MK_CASE,   2, 3, 0,       C_WOOD,  eKleider },
-    { 2, P_FLOOR,    45,  55,  40, MK_DRAW,   0, 2, 0,       C_WOOD,  eNacht },
-    { 2, P_FLOOR,   120,  75,  60, MK_TABLE,  0, 0, SF_FLAT, C_WOOD,  eTisch },
-    { 2, P_FLOOR,    80,  45,  45, MK_BOX,    0, 0, 0,       C_COLD,  eKiste },
-    { 2, P_MID,      90,  75,  30, MK_FREE,   0, 0, SF_FLAT, C_WOOD,  ePferd },
-    { 3, P_FLOOR,   170,  60,  75, MK_FREE,   0, 0, SF_FLAT, C_WHT,   eWanne },
-    { 3, P_FLOOR,    60,  90,  45, MK_FREE,   0, 0, SF_FLAT, C_WHT,   eWaschb },
-    { 3, P_FLOOR,    40,  80,  65, MK_FREE,   0, 0, SF_FLAT, C_WHT,   eWc },
-    { 3, P_FLOOR,    90, 205,  90, MK_FREE,   0, 0, 0,       C_WATER, eDusche },
-    { 3, P_WALL,    100,  20,  10, MK_SHELF,  0, 0, 0,       C_WOOD,  eGarder },
-    { 3, P_FLOOR,    80,  50,  30, MK_CASE,   1, 0, 0,       C_WOOD,  eSchuh },
-    { 4, P_WALL,     60,  45,   3, MK_PLATE,  0, 0, SF_FLAT, C_YELL,  eBild },
-    { 4, P_WALL,     50,  80,   3, MK_PLATE,  0, 0, SF_FLAT, C_YELL,  eSpiegel },
-    { 4, P_WALL,     35,  35,   5, MK_PLATE,  0, 0, SF_FLAT, C_WHT,   eUhr },
-    { 4, P_MID,     180,   4, 120, MK_CLOTH,  0, 0, 0,       C_WARM,  eTeppich },
-    { 4, P_FLOOR,    50, 110,  50, MK_FREE,   0, 0, SF_FLAT, C_PLANT, ePflanze },
-    { 4, P_WALL,     90,  35,  20, MK_BOX,    0, 0, SF_FLAT, C_WOOD,  eBlumen },
-    { 4, P_WALL,    140, 160,   8, MK_CLOTH,  1, 0, SF_FLAT, C_PINK,  eVorhang },
-    { 4, P_MID,      45, 168,  25, MK_FREE,   0, 0, SF_FLAT, C_WARM,  eFrau },
-    { 4, P_MID,      50, 180,  28, MK_FREE,   0, 0, SF_FLAT, C_PLANT, eMann },
-    { 4, P_MID,      36, 120,  20, MK_FREE,   0, 0, SF_FLAT, C_YELL,  eKind },
-    { 4, P_MID,      70,  50,  25, MK_FREE,   0, 0, SF_FLAT, C_DARKWOOD, eHund },
-    { 5, P_WALL,     60,  80,   3, MK_FRAME,  1, 0, SF_FLAT | SF_HOLE, C_WHT, eFenster },
-    { 5, P_WALL,    100, 120,   3, MK_FRAME,  3, 0, SF_FLAT | SF_HOLE, C_WHT, eSprosse },
-    { 5, P_WALL,    160, 120,   3, MK_FRAME,  2, 0, SF_FLAT | SF_HOLE, C_WHT, eBreit },
-    { 5, P_FLOOR,   100, 210,   3, MK_DOOR,   0, 0, SF_FLAT | SF_HOLE, C_WHT, eHaustuer },
-    { 5, P_FLOOR,    85, 205,   3, MK_DOOR,   0, 0, SF_FLAT, C_WOOD,  eZimmer },
-    { 5, P_FLOOR,   160, 210,   3, MK_FRAME,  1, 0, SF_FLAT | SF_HOLE, C_WHT, eTerr },
-    { 5, P_FLOOR,   220, 250,  80, MK_STAIR, 10, 0, SF_FLAT, C_WOOD,  eTreppe },
-    { 5, P_MID,      45, 250,  10, MK_LADDER, 7, 0, SF_FLAT, C_WOOD,  eLeiter },
-    { 5, P_MID,     150,  95,   5, MK_LADDER, 14, 1, SF_FLAT, C_WOOD, eGelaender },
-    { 6, P_CEIL,     45,  50,  45, MK_FREE,   1, 0, SF_FLAT | SF_LIGHT, C_CREAM, eDecke },
-    { 6, P_CEIL,     80,  80,  80, MK_FREE,   5, 0, SF_FLAT | SF_LIGHT, C_YELL,  eKron },
-    { 6, P_FLOOR,    45, 160,  45, MK_FREE,   1, 0, SF_FLAT | SF_LIGHT, C_CREAM, eSteh },
-    { 6, P_WALL,     30,  45,  30, MK_FREE,   1, 0, SF_FLAT | SF_LIGHT, C_CREAM, eTischl },
-    { 6, P_WALL,     25,  30,  15, MK_FREE,   1, 0, SF_FLAT | SF_LIGHT, C_CREAM, eWandl },
-    { 6, P_WALL,     50,  35,  42, MK_FREE,   2, 0, SF_FLAT | SF_LIGHT, C_WARM,  eFeuer },
-    { 6, P_WALL,     90,   7,   7, MK_FREE,   5, 0, SF_FLAT | SF_LIGHT, C_WHT,   eLeiste },
-    { 6, P_WALL,    150,  25,   5, MK_FREE,  10, 0, SF_FLAT | SF_LIGHT, C_YELL,  eKette },
-    { 6, P_WALL,     25,  45,  15, MK_FREE,   1, 0, SF_FLAT | SF_LIGHT, C_YELL,  eLaterne },
-    { 6, P_WALL,     20,  13,  10, MK_FREE,   0, 0, SF_REAL | SF_PART,  C_WHT,   eSchalter },
-    { 6, P_FLOOR,    65,  50,  20, MK_FREE,  45, 0, SF_REAL | SF_POWER, C_DARK,  eBatt },
-    { 6, P_FLOOR,    30,  20,  20, MK_FREE,  50, 1, SF_REAL | SF_POWER, C_GRAY,  eUsb },
-    { 6, P_FLOOR,    20,  20,  20, MK_FREE, 120, 2, SF_REAL | SF_POWER, C_GRAY,  eBuchse },
-    { 6, P_FLOOR,    45,  15,  15, MK_FREE,   1, 0, SF_REAL | SF_PART,  C_WHT,   eVert }
+static const CatalogPiece catalogPieces[] = {
+  /* Gruppe, Platz, Breite Hoehe Tiefe, Bauweise, makeValueP, makeValueQ, Schalter, Seitenfarbe, Ansicht */
+    { 0, PLACE_FLOOR,   180,  80,  85, MAKE_SOFA,   0, 0, 0,       COLOR_SOFT,  elementsSofa },
+    { 0, PLACE_FLOOR,    85,  90,  85, MAKE_SOFA,   0, 0, 0,       COLOR_SOFT,  elementsSessel },
+    { 0, PLACE_MIDDLE,     110,  45,  60, MAKE_TABLE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTisch },
+    { 0, PLACE_MIDDLE,     140,  75,  85, MAKE_TABLE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTisch },
+    { 0, PLACE_MIDDLE,      45,  90,  45, MAKE_CHAIR,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsStuhl },
+    { 0, PLACE_FLOOR,   120,  45,  35, MAKE_TABLE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTisch },
+    { 0, PLACE_FLOOR,    90, 200,  30, MAKE_CASE,   4, 0, 0,       COLOR_WOOD,  elementsRegal },
+    { 0, PLACE_FLOOR,   100, 190,  40, MAKE_CASE,   3, 2, 0,       COLOR_DARK_WOOD, elementsVitrine },
+    { 0, PLACE_FLOOR,   100,  85,  45, MAKE_DRAWERS,   0, 3, 0,       COLOR_WOOD,  elementsKomm },
+    { 0, PLACE_FLOOR,   120, 110,  40, MAKE_BOX,    0, 0, 0,       COLOR_GRAY,  elementsKamin },
+    { 0, PLACE_FLOOR,    45, 200,  30, MAKE_BOX,    0, 0, 0,       COLOR_DARK_WOOD, elementsStanduhr },
+    { 0, PLACE_FLOOR,   150, 125,  60, MAKE_BOX,    0, 0, 0,       COLOR_DARK_WOOD, elementsKlavier },
+    { 0, PLACE_FLOOR,   140, 100,  40, MAKE_CASE,   1, 2, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTv },
+    { 1, PLACE_FLOOR,    60,  90,  60, MAKE_BOX,    0, 0, 0,       COLOR_WHITE,   elementsHerd },
+    { 1, PLACE_FLOOR,    90,  85,  60, MAKE_BOX,    0, 0, 0,       COLOR_DARK,  elementsOfen },
+    { 1, PLACE_FLOOR,   100, 100,  60, MAKE_CASE,   1, 2, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsSpuele },
+    { 1, PLACE_FLOOR,    80,  90,  60, MAKE_CASE,   1, 2, 0,       COLOR_WOOD,  elementsUnter },
+    { 1, PLACE_WALL,     80,  60,  35, MAKE_CASE,   1, 2, 0,       COLOR_WOOD,  elementsHaenge },
+    { 1, PLACE_FLOOR,    60, 170,  60, MAKE_BOX,    0, 0, 0,       COLOR_WHITE,   elementsKuehl },
+    { 1, PLACE_FLOOR,   120, 200,  50, MAKE_CASE,   3, 4, 0,       COLOR_WOOD,  elementsBuffet },
+    { 1, PLACE_FLOOR,    60,  85,  60, MAKE_BOX,    0, 0, 0,       COLOR_WHITE,   elementsWasch },
+    { 1, PLACE_WALL,     90,  30,  20, MAKE_SHELF,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTeller },
+    { 2, PLACE_FLOOR,   205,  80,  95, MAKE_BED,    1, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsBett },
+    { 2, PLACE_FLOOR,   205,  90, 165, MAKE_BED,    1, 0, SYMBOL_FLAG_FLAT, COLOR_DARK_WOOD, elementsDoppel },
+    { 2, PLACE_FLOOR,   205, 165,  95, MAKE_BED,    2, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsEtage },
+    { 2, PLACE_FLOOR,   125,  90,  70, MAKE_BED,    1, 0, SYMBOL_FLAG_FLAT, COLOR_CREAM, elementsGitter },
+    { 2, PLACE_MIDDLE,      80,  70,  45, MAKE_BED,    1, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsWiege },
+    { 2, PLACE_FLOOR,   150, 205,  60, MAKE_CASE,   2, 3, 0,       COLOR_WOOD,  elementsKleider },
+    { 2, PLACE_FLOOR,    45,  55,  40, MAKE_DRAWERS,   0, 2, 0,       COLOR_WOOD,  elementsNacht },
+    { 2, PLACE_FLOOR,   120,  75,  60, MAKE_TABLE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTisch },
+    { 2, PLACE_FLOOR,    80,  45,  45, MAKE_BOX,    0, 0, 0,       COLOR_COLD,  elementsKiste },
+    { 2, PLACE_MIDDLE,      90,  75,  30, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsPferd },
+    { 3, PLACE_FLOOR,   170,  60,  75, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_WHITE,   elementsWanne },
+    { 3, PLACE_FLOOR,    60,  90,  45, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_WHITE,   elementsWaschb },
+    { 3, PLACE_FLOOR,    40,  80,  65, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_WHITE,   elementsWc },
+    { 3, PLACE_FLOOR,    90, 205,  90, MAKE_FREE,   0, 0, 0,       COLOR_WATER, elementsDusche },
+    { 3, PLACE_WALL,    100,  20,  10, MAKE_SHELF,  0, 0, 0,       COLOR_WOOD,  elementsGarder },
+    { 3, PLACE_FLOOR,    80,  50,  30, MAKE_CASE,   1, 0, 0,       COLOR_WOOD,  elementsSchuh },
+    { 4, PLACE_WALL,     60,  45,   3, MAKE_PLATE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_YELLOW,  elementsBild },
+    { 4, PLACE_WALL,     50,  80,   3, MAKE_PLATE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_YELLOW,  elementsSpiegel },
+    { 4, PLACE_WALL,     35,  35,   5, MAKE_PLATE,  0, 0, SYMBOL_FLAG_FLAT, COLOR_WHITE,   elementsUhr },
+    { 4, PLACE_MIDDLE,     180,   4, 120, MAKE_CLOTH,  0, 0, 0,       COLOR_WARM,  elementsTeppich },
+    { 4, PLACE_FLOOR,    50, 110,  50, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_PLANT, elementsPflanze },
+    { 4, PLACE_WALL,     90,  35,  20, MAKE_BOX,    0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsBlumen },
+    { 4, PLACE_WALL,    140, 160,   8, MAKE_CLOTH,  1, 0, SYMBOL_FLAG_FLAT, COLOR_PINK,  elementsVorhang },
+    { 4, PLACE_MIDDLE,      45, 168,  25, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_WARM,  elementsFrau },
+    { 4, PLACE_MIDDLE,      50, 180,  28, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_PLANT, elementsMann },
+    { 4, PLACE_MIDDLE,      36, 120,  20, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_YELLOW,  elementsKind },
+    { 4, PLACE_MIDDLE,      70,  50,  25, MAKE_FREE,   0, 0, SYMBOL_FLAG_FLAT, COLOR_DARK_WOOD, elementsHund },
+    { 5, PLACE_WALL,     60,  80,   3, MAKE_FRAME,  1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_HOLE, COLOR_WHITE, elementsFenster },
+    { 5, PLACE_WALL,    100, 120,   3, MAKE_FRAME,  3, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_HOLE, COLOR_WHITE, elementsSprosse },
+    { 5, PLACE_WALL,    160, 120,   3, MAKE_FRAME,  2, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_HOLE, COLOR_WHITE, elementsBreit },
+    { 5, PLACE_FLOOR,   100, 210,   3, MAKE_DOOR,   0, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_HOLE, COLOR_WHITE, elementsHaustuer },
+    { 5, PLACE_FLOOR,    85, 205,   3, MAKE_DOOR,   0, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsZimmer },
+    { 5, PLACE_FLOOR,   160, 210,   3, MAKE_FRAME,  1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_HOLE, COLOR_WHITE, elementsTerr },
+    { 5, PLACE_FLOOR,   220, 250,  80, MAKE_STAIR, 10, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsTreppe },
+    { 5, PLACE_MIDDLE,      45, 250,  10, MAKE_LADDER, 7, 0, SYMBOL_FLAG_FLAT, COLOR_WOOD,  elementsLeiter },
+    { 5, PLACE_MIDDLE,     150,  95,   5, MAKE_LADDER, 14, 1, SYMBOL_FLAG_FLAT, COLOR_WOOD, elementsGelaender },
+    { 6, PLACE_CEILING,     45,  50,  45, MAKE_FREE,   1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_CREAM, elementsDecke },
+    { 6, PLACE_CEILING,     80,  80,  80, MAKE_FREE,   5, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_YELLOW,  elementsKron },
+    { 6, PLACE_FLOOR,    45, 160,  45, MAKE_FREE,   1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_CREAM, elementsSteh },
+    { 6, PLACE_WALL,     30,  45,  30, MAKE_FREE,   1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_CREAM, elementsTischl },
+    { 6, PLACE_WALL,     25,  30,  15, MAKE_FREE,   1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_CREAM, elementsWandl },
+    { 6, PLACE_WALL,     50,  35,  42, MAKE_FREE,   2, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_WARM,  elementsFeuer },
+    { 6, PLACE_WALL,     90,   7,   7, MAKE_FREE,   5, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_WHITE,   elementsLeiste },
+    { 6, PLACE_WALL,    150,  25,   5, MAKE_FREE,  10, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_YELLOW,  elementsKette },
+    { 6, PLACE_WALL,     25,  45,  15, MAKE_FREE,   1, 0, SYMBOL_FLAG_FLAT | SYMBOL_FLAG_LIGHT, COLOR_YELLOW,  elementsLaterne },
+    { 6, PLACE_WALL,     20,  13,  10, MAKE_FREE,   0, 0, SYMBOL_FLAG_REAL_MM | SYMBOL_FLAG_ELECTRIC_PART,  COLOR_WHITE,   elementsSchalter },
+    { 6, PLACE_FLOOR,    65,  50,  20, MAKE_FREE,  45, 0, SYMBOL_FLAG_REAL_MM | SYMBOL_FLAG_POWER, COLOR_DARK,  elementsBatt },
+    { 6, PLACE_FLOOR,    30,  20,  20, MAKE_FREE,  50, 1, SYMBOL_FLAG_REAL_MM | SYMBOL_FLAG_POWER, COLOR_GRAY,  elementsUsb },
+    { 6, PLACE_FLOOR,    20,  20,  20, MAKE_FREE, 120, 2, SYMBOL_FLAG_REAL_MM | SYMBOL_FLAG_POWER, COLOR_GRAY,  elementsBuchse },
+    { 6, PLACE_FLOOR,    45,  15,  15, MAKE_FREE,   1, 0, SYMBOL_FLAG_REAL_MM | SYMBOL_FLAG_ELECTRIC_PART,  COLOR_WHITE,   elementsVert }
 };
-#define NSYM    (sizeof(syms) / sizeof(syms[0]))
+#define CATALOG_COUNT    (sizeof(catalogPieces) / sizeof(catalogPieces[0]))
 
 /* einzelne Stuecke, die das Programm beim Namen kennt */
-#define SYM_SOFA        0
-#define SYM_COUCHT      2
-#define SYM_TABLE       3
-#define SYM_CHAIR       4
-#define SYM_BOOKS       6
-#define SYM_FIREPLACE   9
-#define SYM_HERD        13
-#define SYM_SINK        15
-#define SYM_COLD        18
-#define SYM_PLATES      21
-#define SYM_BED         22
-#define SYM_DOUBLE      23
-#define SYM_WARDROBE    27
-#define SYM_NIGHT       28
-#define SYM_TOYBOX      30
-#define SYM_HORSE       31
-#define SYM_PICTURE     38
-#define SYM_PLANT       42
-#define SYM_WOMAN       45
-#define SYM_MAN         46
-#define SYM_CHILD       47
-#define SYM_DOG         48
-#define SYM_WINDOW      50
-#define SYM_FRONTDOOR   52
-#define SYM_FIRSTLAMP   58
-#define SYM_CEILLAMP    58
-#define SYM_CHANDELIER  59
-#define SYM_FLOORLAMP   60
-#define SYM_TABLELAMP   61
-#define SYM_FIRE        63
-#define SYM_LANTERN     66
-#define SYM_SWITCH      67
-#define SYM_USB         69
+#define CATALOG_SOFA        0
+#define CATALOG_COUCHT      2
+#define CATALOG_TABLE       3
+#define CATALOG_CHAIR       4
+#define CATALOG_BOOKS       6
+#define CATALOG_FIREPLACE   9
+#define CATALOG_HERD        13
+#define CATALOG_SINK        15
+#define CATALOG_COLD        18
+#define CATALOG_PLATES      21
+#define CATALOG_BED         22
+#define CATALOG_DOUBLE      23
+#define CATALOG_WARDROBE    27
+#define CATALOG_NIGHT       28
+#define CATALOG_TOYBOX      30
+#define CATALOG_HORSE       31
+#define CATALOG_PICTURE     38
+#define CATALOG_PLANT       42
+#define CATALOG_WOMAN       45
+#define CATALOG_MAN         46
+#define CATALOG_CHILD       47
+#define CATALOG_DOG         48
+#define CATALOG_WINDOW      50
+#define CATALOG_FRONTDOOR   52
+#define CATALOG_FIRSTLAMP   58
+#define CATALOG_CEILLAMP    58
+#define CATALOG_CHANDELIER  59
+#define CATALOG_FLOORLAMP   60
+#define CATALOG_TABLELAMP   61
+#define CATALOG_FIRE        63
+#define CATALOG_LANTERN     66
+#define CATALOG_SWITCH      67
+#define CATALOG_USB         69
 
-#undef R
-#undef O
-#undef E
-#undef L
-#undef S
-#undef BOX
-#undef END
+#undef RectElement
+#undef RoundElement
+#undef EllipseElement
+#undef LineElement
+#undef AcrossElement
+#undef BoxElement
+#undef EndElement
 
 #pragma code_seg("SymCode")
 
-/* erstes Stueck einer Gruppe und Anzahl ihrer Stuecke */
+/* Erstes Stueck einer Gruppe und Anzahl ihrer Stuecke. PARAMETER:
+ * categoryIndex Gruppennummer, pieceCount bekommt die Anzahl.
+ * RUECKGABE: Nummer des ersten Stuecks in catalogPieces[] (0, wenn
+ * die Gruppe leer ist; dann ist auch pieceCount 0). Gezaehlt wird
+ * durch Durchlauf ueber den ganzen Katalog, weil Gruppen zwar
+ * hintereinander stehen, die Grenze aber so nicht geraten wird. */
 static word
-CatStart(word cat, word *count)
+CategoryStart(word categoryIndex, word *pieceCount)
 {
-    word i, first = 0;
+    word i, firstIndex = 0;
 
-    *count = 0;
-    for (i = 0; i < NSYM; i++) {
-        if (syms[i].cat != cat) continue;
-        if (*count == 0) first = i;
-        (*count)++;
+    *pieceCount = 0;
+    for (i = 0; i < CATALOG_COUNT; i++) {
+        if (catalogPieces[i].category != categoryIndex) continue;
+        if (*pieceCount == 0) firstIndex = i;
+        (*pieceCount)++;
     }
-    return first;
+    return firstIndex;
 }
 
-/* Mass des Vorbilds in cm -> Millimeter am Modell (Puppenmassstab) */
+/* Mass des Vorbilds in cm zu Millimetern am Modell: mal 10 fuer
+ * Millimeter, durch den Puppenmassstab dollScaleDenominator, mit
+ * halbem Nenner als Zuschlag gerundet. RUECKGABE: mindestens 1,
+ * damit kein Stueck auf Groesse null schrumpft. */
 static word
-DollMm(word cm)
+DollScaleMm(word centimeters)
 {
-    word v = (word) (((dword) cm * 10 + dollScale / 2) / dollScale);
+    word modelMillimeters = (word) (((dword) centimeters * 10 + dollScaleDenominator / 2) / dollScaleDenominator);
 
-    return v ? v : 1;
+    return modelMillimeters ? modelMillimeters : 1;
 }
 
 /***********************************************************************
- *              SymSize
+ *              CatalogPieceSize
  ***********************************************************************
  * ZWECK:       uebliche Groesse eines Stuecks am Modell in Millimetern.
+ * PARAMETER:   catalogId  Nummer in catalogPieces[]
+ *              widthMm, heightMm, depthMm  bekommen die Masse
+ * VORGEHEN:    Mit SYMBOL_FLAG_REAL_MM stehen die Katalogmasse schon
+ *              in Modell-Millimetern (Elektrik), sonst sind es cm
+ *              des Vorbilds und werden mit DollScaleMm verkleinert.
  ***********************************************************************/
 static void
-SymSize(word id, word *w, word *h, word *d)
+CatalogPieceSize(word catalogId, word *widthMm, word *heightMm, word *depthMm)
 {
-    const SymDef *s = &syms[id];
+    const CatalogPiece *catalogPiece = &catalogPieces[catalogId];
 
-    if (s->flags & SF_REAL) {
-        *w = s->w; *h = s->h; *d = s->d;
+    if (catalogPiece->symbolFlags & SYMBOL_FLAG_REAL_MM) {
+        *widthMm = catalogPiece->width; *heightMm = catalogPiece->height; *depthMm = catalogPiece->depth;
     } else {
-        *w = DollMm(s->w); *h = DollMm(s->h); *d = DollMm(s->d);
+        *widthMm = DollScaleMm(catalogPiece->width); *heightMm = DollScaleMm(catalogPiece->height); *depthMm = DollScaleMm(catalogPiece->depth);
     }
 }
 
 /***********************************************************************
- *              InsertSymbol
+ *              InsertCatalogPiece
  ***********************************************************************
  * ZWECK:       Stueck als Gruppe von Zeichenobjekten ins Blatt setzen.
- * PARAMETER:   id      Nummer in syms[]
- *              c       Mitte auf dem Blatt
- *              wm, hm  Breite und Hoehe in Millimetern
+ * PARAMETER:   catalogId  Nummer in catalogPieces[]
+ *              center     Mitte auf dem Blatt (16.16)
+ *              widthMm, heightMm  Breite und Hoehe in Millimetern
+ * ZUSTAND:     Alle Formen bleiben markiert und werden bei mehr als
+ *              einer Form zu einer Gruppe verbunden; die erste Form
+ *              traegt Marke und Katalognummer.
  ***********************************************************************/
 static void
-InsertSymbol(word id, FPt *c, sdword wm, sdword hm)
+InsertCatalogPiece(word catalogId, FixedPoint *center, sdword widthMm, sdword heightMm)
 {
-    static const FPt ux = { 0x10000, 0 };
-    const SymEl *e;
-    WWFixedAsDWord w = PtFromMm(wm), h = PtFromMm(hm), x, y, ew, eh;
-    FPt  m;
-    optr o;
-    byte fill;
-    word mark = MARK_SYMBOL, k, n = 0;
-    ClassStruct *class;
+    static const FixedPoint unitDirection = { 0x10000, 0 };
+    const PlanElement *element;
+    WWFixedAsDWord widthFixed = PointsFromMm(widthMm), heightFixed = PointsFromMm(heightMm), elementOffsetX, elementOffsetY, elementWidthFixed, elementHeightFixed;
+    FixedPoint  middlePoint;
+    optr shapeObject;
+    byte fillColor;
+    word objectMark = MARK_SYMBOL, lineIndex, shapeCount = 0;
+    ClassStruct *shapeClass;
 
-    Deselect();
-    for (e = syms[id].el; e->t != E_END; e++) {
-        for (k = 1; k <= ((e->t == E_ACROSS) ? e->f : 1); k++) {
+    DeselectAllShapes();
+    for (element = catalogPieces[catalogId].elements; element->kind != ELEMENT_END; element++) {
+        for (lineIndex = 1; lineIndex <= ((element->kind == ELEMENT_ACROSS) ? element->fill : 1); lineIndex++) {
+            /* Prozentrechnung: (links + rechts - 100) / 200 ist der
+             * Abstand der Formmitte von der Stueckmitte als Anteil
+             * der Breite, (rechts - links) / 100 ihr Breitenanteil;
+             * ebenso senkrecht. Erst durch 200 beziehungsweise 100
+             * teilen haelt die Zwischenwerte in 32 Bit. */
             /* Mitte und Groesse der Form, von der Mitte des Stuecks aus */
-            x = (sdword) w / 200 * ((sword) e->x1 + e->x2 - 100);
-            y = (sdword) h / 200 * ((sword) e->y1 + e->y2 - 100);
-            ew = (sdword) w / 100 * ((sword) e->x2 - e->x1);
-            eh = (sdword) h / 100 * ((sword) e->y2 - e->y1);
-            if (e->t == E_ACROSS) {     /* k-te von f Linien */
-                x = (sdword) x - (sdword) ew / 2 + (sdword) ew / (e->f + 1) * k;
-                ew = 0;
+            elementOffsetX = (sdword) widthFixed / 200 * ((sword) element->x1 + element->x2 - 100);
+            elementOffsetY = (sdword) heightFixed / 200 * ((sword) element->y1 + element->y2 - 100);
+            elementWidthFixed = (sdword) widthFixed / 100 * ((sword) element->x2 - element->x1);
+            elementHeightFixed = (sdword) heightFixed / 100 * ((sword) element->y2 - element->y1);
+            if (element->kind == ELEMENT_ACROSS) {     /* lineIndex-te von fill Linien */
+                /* Die fill Linien teilen die Breite in fill + 1
+                 * gleiche Abstaende; die Linie selbst hat Breite 0. */
+                elementOffsetX = (sdword) elementOffsetX - (sdword) elementWidthFixed / 2 + (sdword) elementWidthFixed / (element->fill + 1) * lineIndex;
+                elementWidthFixed = 0;
             }
-            m.x = c->x + x;
-            m.y = c->y + y;
-            switch (e->t) {
-                case E_RECT:
-                case E_BOX:   class = (ClassStruct *) &RectClass; break;
-                case E_ROUND: class = (ClassStruct *) &RoundedRectClass; break;
-                case E_ELL:   class = (ClassStruct *) &EllipseClass; break;
-                default:      class = (ClassStruct *) &LineClass; break;
+            middlePoint.x = center->x + elementOffsetX;
+            middlePoint.y = center->y + elementOffsetY;
+            switch (element->kind) {
+                case ELEMENT_RECT:
+                case ELEMENT_BOX:   shapeClass = (ClassStruct *) &RectClass; break;
+                case ELEMENT_ROUND: shapeClass = (ClassStruct *) &RoundedRectClass; break;
+                case ELEMENT_ELLIPSE:   shapeClass = (ClassStruct *) &EllipseClass; break;
+                default:      shapeClass = (ClassStruct *) &LineClass; break;
             }
-            fill = (e->t >= E_LINE) ? C_NONE : e->f;
+            fillColor = (element->kind >= ELEMENT_LINE) ? COLOR_NONE : element->fill;
             /* "Farbig zeichnen" aus: Holz, Stoff usw. werden weiss */
-            if (!(opts & OP_COLOR) && fill > C_WHT && fill != C_DARK && fill != C_BLK)
-                fill = C_WHT;
-            o = NewShape(class, &m, ew, eh, (FPt *) &ux);
+            if (!(planOptions & OPTION_COLOR) && fillColor > COLOR_WHITE && fillColor != COLOR_DARK && fillColor != COLOR_BLACK)
+                fillColor = COLOR_WHITE;
+            shapeObject = CreateShape(shapeClass, &middlePoint, elementWidthFixed, elementHeightFixed, (FixedPoint *) &unitDirection);
             /* Haarlinie; die erste Form traegt die Nummer des Stuecks */
-            SetStyle(o, fill, (e->t == E_BOX) ? C_NONE : C_BLK, HAIRLINE,
-                     LE_BUTTCAP, mark, id);
-            mark = 0;
-            AddShape(o);
+            ApplyLineStyle(shapeObject, fillColor, (element->kind == ELEMENT_BOX) ? COLOR_NONE : COLOR_BLACK, HAIRLINE,
+                     LE_BUTTCAP, objectMark, catalogId);
+            objectMark = 0;
+            AddShapeToBody(shapeObject);
             /* Eckenradius: ein Viertel der kuerzeren Seite; GrObj nimmt ihn
              * erst an, wenn das Objekt fertig ist */
-            if (e->t == E_ROUND)
-                @call o::MSG_RR_SET_RADIUS((word) IntegerOf(((ew < eh) ? ew : eh) / 4) + 1);
-            n++;
+            if (element->kind == ELEMENT_ROUND)
+                @call shapeObject::MSG_RR_SET_RADIUS((word) IntegerOf(((elementWidthFixed < elementHeightFixed) ? elementWidthFixed : elementHeightFixed) / 4) + 1);
+            shapeCount++;
         }
     }
-    if (n > 1) GroupSelected();
+    if (shapeCount > 1) GroupSelectedShapes();
 }
 
 /***********************************************************************
- *              DrawSym
+ *              DrawCatalogPiece
  ***********************************************************************
  * ZWECK:       Stueck direkt in einen GState zeichnen (Vorschau,
  *              Bastelheft).
- * PARAMETER:   x0, y0  linke obere Ecke
- *              w, h    Groesse
+ * PARAMETER:   gState    Zeichenkontext, Farben werden gesetzt
+ *              catalogId Nummer in catalogPieces[]
+ *              leftX, topY  linke obere Ecke in Bildpunkten
+ *              widthPoints, heightPoints  Groesse in Bildpunkten
+ * HINWEIS:     radiusOrLineX ist erst der Eckenradius (Viertel der
+ *              kuerzeren Seite plus 1) und bei ELEMENT_ACROSS danach
+ *              die x-Lage der gerade gezeichneten Linie.
  ***********************************************************************/
 static void
-DrawSym(GStateHandle gs, word id, sword x0, sword y0, sword w, sword h)
+DrawCatalogPiece(GStateHandle gState, word catalogId, sword leftX, sword topY, sword widthPoints, sword heightPoints)
 {
-    const SymEl *e;
-    sword x1, y1, x2, y2, r;
-    word  k;
-    byte  q[3];
+    const PlanElement *element;
+    sword elementLeft, elementTop, elementRight, elementBottom, radiusOrLineX;
+    word  lineIndex;
+    byte  rgbValues[3];
 
-    for (e = syms[id].el; e->t != E_END; e++) {
+    for (element = catalogPieces[catalogId].elements; element->kind != ELEMENT_END; element++) {
         /* Prozent -> Bildpunkte */
-        x1 = x0 + (sword) ((sdword) w * e->x1 / 100);
-        x2 = x0 + (sword) ((sdword) w * e->x2 / 100);
-        y1 = y0 + (sword) ((sdword) h * e->y1 / 100);
-        y2 = y0 + (sword) ((sdword) h * e->y2 / 100);
-        r = (x2 - x1 < y2 - y1 ? x2 - x1 : y2 - y1) / 4 + 1;
+        elementLeft = leftX + (sword) ((sdword) widthPoints * element->x1 / 100);
+        elementRight = leftX + (sword) ((sdword) widthPoints * element->x2 / 100);
+        elementTop = topY + (sword) ((sdword) heightPoints * element->y1 / 100);
+        elementBottom = topY + (sword) ((sdword) heightPoints * element->y2 / 100);
+        radiusOrLineX = (elementRight - elementLeft < elementBottom - elementTop ? elementRight - elementLeft : elementBottom - elementTop) / 4 + 1;
+        /* Formen unter ELEMENT_LINE haben eine Fuellung, Linien und
+         * Linienreihen nur den Umriss in der aktuellen Linienfarbe.
+         * Die Reihenfolge der Liste ist die Zeichenreihenfolge:
+         * Spaeteres liegt ueber Frueherem. */
         /* erst die Flaeche, dann der Umriss */
-        if (e->t < E_LINE && e->f != C_NONE) {
-            GetColor(e->f, 100, q);
-            GrSetAreaColor(gs, CF_RGB, q[0], q[1], q[2]);
-            if (e->t == E_RECT) GrFillRect(gs, x1, y1, x2, y2);
-            else if (e->t == E_ELL) GrFillEllipse(gs, x1, y1, x2, y2);
-            else GrFillRoundRect(gs, x1, y1, x2, y2, r);
+        if (element->kind < ELEMENT_LINE && element->fill != COLOR_NONE) {
+            ReadObjectColor(element->fill, 100, rgbValues);
+            GrSetAreaColor(gState, CF_RGB, rgbValues[0], rgbValues[1], rgbValues[2]);
+            if (element->kind == ELEMENT_RECT) GrFillRect(gState, elementLeft, elementTop, elementRight, elementBottom);
+            else if (element->kind == ELEMENT_ELLIPSE) GrFillEllipse(gState, elementLeft, elementTop, elementRight, elementBottom);
+            else GrFillRoundRect(gState, elementLeft, elementTop, elementRight, elementBottom, radiusOrLineX);
         }
-        switch (e->t) {
-            case E_RECT:  GrDrawRect(gs, x1, y1, x2, y2); break;
-            case E_ROUND: GrDrawRoundRect(gs, x1, y1, x2, y2, r); break;
-            case E_ELL:   GrDrawEllipse(gs, x1, y1, x2, y2); break;
-            case E_LINE:  GrDrawLine(gs, x1, y1, x2, y2); break;
-            case E_ACROSS:
-                for (k = 1; k <= e->f; k++) {
-                    r = x1 + (sword) ((sdword) (x2 - x1) * k / (e->f + 1));
-                    GrDrawLine(gs, r, y1, r, y2);
+        switch (element->kind) {
+            case ELEMENT_RECT:  GrDrawRect(gState, elementLeft, elementTop, elementRight, elementBottom); break;
+            case ELEMENT_ROUND: GrDrawRoundRect(gState, elementLeft, elementTop, elementRight, elementBottom, radiusOrLineX); break;
+            case ELEMENT_ELLIPSE:   GrDrawEllipse(gState, elementLeft, elementTop, elementRight, elementBottom); break;
+            case ELEMENT_LINE:  GrDrawLine(gState, elementLeft, elementTop, elementRight, elementBottom); break;
+            case ELEMENT_ACROSS:
+                for (lineIndex = 1; lineIndex <= element->fill; lineIndex++) {
+                    radiusOrLineX = elementLeft + (sword) ((sdword) (elementRight - elementLeft) * lineIndex / (element->fill + 1));
+                    GrDrawLine(gState, radiusOrLineX, elementTop, radiusOrLineX, elementBottom);
                 }
                 break;
         }
@@ -707,28 +752,34 @@ DrawSym(GStateHandle gs, word id, sword x0, sword y0, sword w, sword h)
 /***********************************************************************
  *              Vorschau im Auswahlfenster (Prozess-Thread)
  ***********************************************************************/
-/* Inhalt so gross wie die Ansicht */
+/* Inhalt so gross wie die Ansicht: Die Vorschau meldet immer ihre
+ * feste Groesse PREVIEW_WIDTH mal PREVIEW_HEIGHT zurueck, egal wie
+ * gross das gewaehlte Stueck ist; eingepasst wird beim Zeichnen. */
 @method GPrevClass, MSG_VIS_RECALC_SIZE
 {
-    return MAKE_SIZE_DWORD(PREV_W, PREV_H);
+    return MAKE_SIZE_DWORD(PREVIEW_WIDTH, PREVIEW_HEIGHT);
 }
 
+/* Vorschau zeichnen: gewaehltes Stueck (chosenSymbolId) mit seinem
+ * Seitenverhaeltnis in die Ansicht einpassen und mittig zeichnen.
+ * Die 12 ist zweimal der Rand von 6 Punkten. Ohne gewaehlte
+ * Groesse (widthMm oder heightMm 0) bleibt die Vorschau leer. */
 @method GPrevClass, MSG_VIS_DRAW
 {
-    sdword w = symW, h = symH;
-    sword  pw, ph;
+    sdword widthMm = chosenWidthMm, heightMm = chosenHeightMm;
+    sword  previewWidth, previewHeight;
 
-    if (!w || !h) return;
+    if (!widthMm || !heightMm) return;
     GrSetLineWidth(gstate, 0);
     /* einpassen, 6 Punkte Rand */
-    if (w * (PREV_H - 12) > h * (PREV_W - 12)) {
-        pw = PREV_W - 12;
-        ph = (sword) (h * pw / w);
+    if (widthMm * (PREVIEW_HEIGHT - 12) > heightMm * (PREVIEW_WIDTH - 12)) {
+        previewWidth = PREVIEW_WIDTH - 12;
+        previewHeight = (sword) (heightMm * previewWidth / widthMm);
     } else {
-        ph = PREV_H - 12;
-        pw = (sword) (w * ph / h);
+        previewHeight = PREVIEW_HEIGHT - 12;
+        previewWidth = (sword) (widthMm * previewHeight / heightMm);
     }
-    DrawSym(gstate, symId, (PREV_W - pw) / 2, (PREV_H - ph) / 2, pw, ph);
+    DrawCatalogPiece(gstate, chosenSymbolId, (PREVIEW_WIDTH - previewWidth) / 2, (PREVIEW_HEIGHT - previewHeight) / 2, previewWidth, previewHeight);
 }
 
 #pragma code_seg()

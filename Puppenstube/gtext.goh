@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gtext.goh  -  Texte des Bastelhefts zusammenstellen
  *
  *  BuildBook() schreibt das ganze Heft als Text in einen Speicherblock.
@@ -22,14 +22,14 @@
  ***********************************************************************/
 
 /* Kapitel; die Reihenfolge gehoert zu GPKChapter in gplan.goh */
-#define CH_TITLE    0
-#define CH_SHOP     1
-#define CH_CUT      2
-#define CH_STEPS    3
-#define CH_FURN     4
-#define CH_ELEC     5
-#define CH_CHECK    6
-#define NCHAPTER    7
+#define CHAPTER_TITLE    0
+#define CHAPTER_SHOPPING     1
+#define CHAPTER_CUTTING      2
+#define CHAPTER_STEPS    3
+#define CHAPTER_FURNITURE     4
+#define CHAPTER_ELECTRIC     5
+#define CHAPTER_CHECK    6
+#define CHAPTER_COUNT    7
 
 @start BookTextUI, data;
 /* Material; Reihenfolge wie GPUMat in gplan.goh */
@@ -362,100 +362,121 @@
 #pragma code_seg("TextCode")
 
 #define BOOK_MAX    30000               /* Platz fuer den Text in Zeichen */
-#define MAXKIND     70                  /* verschiedene Moebel */
+#define KIND_MAX     70                  /* verschiedene Moebel */
 
 typedef struct {
-    word id, w, h, n;                   /* Nummer, Groesse, Anzahl */
-} Kind;
+    word catalogId, widthMm, heightMm, count;                   /* Nummer, Groesse, Anzahl */
+} FurnitureKind;
 
-static Kind  kinds[MAXKIND];
-static word  nKinds;
-static char  *bk;                       /* Ende des bisherigen Textes */
-static char  *bkEnd;                    /* bis hier darf geschrieben werden */
-static Boolean bkFull;                  /* Platz reichte nicht */
+static FurnitureKind  furnitureKinds[KIND_MAX];
+static word  furnitureKindCount;
+static char  *bookTextEnd;                       /* Ende des bisherigen Textes */
+static char  *bookTextLimit;                    /* bis hier darf geschrieben werden */
+static Boolean bookTextFull;                  /* Platz reichte nicht */
 
 /***********************************************************************
  *              Zeilen schreiben
  ***********************************************************************/
-/* Ist noch Platz fuer eine lange Zeile? */
+/* Ist noch Platz fuer eine lange Zeile? bookTextLimit laesst am Ende
+ * des Puffers Reserve fuer eine Zeile; ist sie erreicht, wird
+ * bookTextFull gesetzt und nichts mehr geschrieben. */
 static Boolean
-Room(void)
+AppendRoomLine(void)
 {
-    if (bk < bkEnd) return TRUE;
-    bkFull = TRUE;
+    if (bookTextEnd < bookTextLimit) return TRUE;
+    bookTextFull = TRUE;
     return FALSE;
 }
 
-/* Zeile der Art k beginnen; weiter mit Add..., Ende mit Nl() */
+/* Zeile der Art lineKind beginnen (das Artzeichen steht in gtext.goh
+ * oben); weiter mit AppendBookField... und Ende mit
+ * AppendBookNewline(). Der Text bleibt immer mit 0 abgeschlossen. */
 static void
-Beg(char k)
+BeginBookLine(char lineKind)
 {
-    *bk++ = k;
-    *bk = 0;
+    *bookTextEnd++ = lineKind;
+    *bookTextEnd = 0;
 }
 
-static void Add(optr list, word n)      { bk = PutField(bk, list, n); }
-static void AddS(const char *t)         { bk = PutS(bk, t); }
-static void AddN(sdword v)              { bk = PutN(bk, (v < 0) ? 0 : v, 1); }
-static void AddCm(sdword v)             { bk = PutCm(bk, v); }
-static void Nl(void)                    { *bk++ = '\r'; *bk = 0; }
+/* Feld fieldIndex einer Textliste an die laufende Zeile haengen */
+static void AppendBookField(optr listObject, word fieldIndex)      { bookTextEnd = AppendListField(bookTextEnd, listObject, fieldIndex); }
+static void AppendBookText(const char *labelBuffer)         { bookTextEnd = AppendText(bookTextEnd, labelBuffer); }
+/* Zahl anhaengen; negative Werte werden als 0 geschrieben, weil Masse
+ * im Heft nie negativ sind */
+static void AppendBookNumber(sdword value)              { bookTextEnd = AppendNumber(bookTextEnd, (value < 0) ? 0 : value, 1); }
+/* Millimeter als Zentimeter mit einer Nachkommastelle anhaengen */
+static void AppendBookCentimeters(sdword millimeters)             { bookTextEnd = AppendCentimeters(bookTextEnd, millimeters); }
+static void AppendBookNewline(void)                    { *bookTextEnd++ = '\r'; *bookTextEnd = 0; }
 
-/* ganze Zeile: Art, Feld einer Liste, bis zu drei Zahlen */
+/* ganze Zeile: Art lineKind, Feld fieldIndex einer Liste, bis zu drei
+ * Zahlen (firstValue, secondValue, thirdValue) fuer die Platzhalter
+ * %1 bis %3 und ~1 bis ~3 im Text. Ohne Platz wird die Zeile
+ * ausgelassen. */
 static void
-Ln(char k, optr list, word n, sdword a, sdword b, sdword c)
+AppendBookLine(char lineKind, optr listObject, word fieldIndex, sdword firstValue, sdword secondValue, sdword thirdValue)
 {
-    if (!Room()) return;
-    Beg(k);
-    bk = PutF(bk, list, n, a, b, c);
-    Nl();
+    if (!AppendRoomLine()) return;
+    BeginBookLine(lineKind);
+    bookTextEnd = AppendFormattedField(bookTextEnd, listObject, fieldIndex, firstValue, secondValue, thirdValue);
+    AppendBookNewline();
 }
 
-/* Buchstabe eines Teils: A ... Z, AA, AB ... */
+/* Buchstabe eines Teils ab partIndex: A ... Z, AA, AB ... wie bei
+ * Spalten einer Tabelle. Rueckgabe ist das neue Textende. */
 static char *
-PutLetter(char *p, word i)
+AppendPartLetter(char *textEnd, word partIndex)
 {
-    if (i >= 26) *p++ = (char) ('A' + i / 26 - 1);
-    *p++ = (char) ('A' + i % 26);
-    *p = 0;
-    return p;
+    if (partIndex >= 26) *textEnd++ = (char) ('A' + partIndex / 26 - 1);
+    *textEnd++ = (char) ('A' + partIndex % 26);
+    *textEnd = 0;
+    return textEnd;
 }
 
-/* aufrunden: wie viele Stuecke zu je b braucht man fuer a? */
+/* Aufrunden: Wie viele Stuecke zu je amountPerPiece braucht man fuer
+ * totalAmount? (totalAmount + amountPerPiece - 1) / amountPerPiece
+ * rundet die ganzzahlige Teilung auf; amountPerPiece darf nicht 0
+ * sein. */
 static sdword
-Ceil(sdword a, sdword b)
+CeilingDivide(sdword totalAmount, sdword amountPerPiece)
 {
-    return (a + b - 1) / b;
+    return (totalAmount + amountPerPiece - 1) / amountPerPiece;
 }
 
 /***********************************************************************
  *              CollectKinds
  ***********************************************************************
  * ZWECK:       gleiche Moebel zusammenfassen, nach dem Katalog geordnet.
+ * VORGEHEN:    Fuer jede Katalognummer die Stuecke auf dem Blatt
+ *              suchen und in furnitureKinds[] zaehlen. Stuecke, deren
+ *              Breite und Hoehe um hoechstens 2 mm abweichen, gelten
+ *              als gleich gross. Elektrik steht nicht hier, sie hat
+ *              ihr eigenes Kapitel. Ist die Liste voll (KIND_MAX),
+ *              fallen weitere Arten still weg.
  ***********************************************************************/
 static void
 CollectKinds(void)
 {
-    word  id, i, j;
-    Piece *p;
+    word  catalogId, i, j;
+    Piece *piece;
 
-    nKinds = 0;
-    for (id = 0; id < NSYM; id++) {
-        if (syms[id].flags & SF_ELEC) continue;
-        for (i = 0; i < nPieces; i++) {
-            p = &pieces[i];
-            if (p->id != id) continue;
-            for (j = 0; j < nKinds; j++)
-                if (kinds[j].id == id && AbsL((sdword) kinds[j].w - p->w) <= 2 &&
-                    AbsL((sdword) kinds[j].h - p->h) <= 2) break;
-            if (j == nKinds) {
-                if (nKinds == MAXKIND) continue;
-                nKinds++;
-                kinds[j].id = id;
-                kinds[j].w = (word) p->w;
-                kinds[j].h = (word) p->h;
-                kinds[j].n = 0;
+    furnitureKindCount = 0;
+    for (catalogId = 0; catalogId < CATALOG_COUNT; catalogId++) {
+        if (catalogPieces[catalogId].symbolFlags & SYMBOL_FLAG_ELECTRIC) continue;
+        for (i = 0; i < pieceCount; i++) {
+            piece = &pieces[i];
+            if (piece->catalogId != catalogId) continue;
+            for (j = 0; j < furnitureKindCount; j++)
+                if (furnitureKinds[j].catalogId == catalogId && AbsoluteMm((sdword) furnitureKinds[j].widthMm - piece->widthMm) <= 2 &&
+                    AbsoluteMm((sdword) furnitureKinds[j].heightMm - piece->heightMm) <= 2) break;
+            if (j == furnitureKindCount) {
+                if (furnitureKindCount == KIND_MAX) continue;
+                furnitureKindCount++;
+                furnitureKinds[j].catalogId = catalogId;
+                furnitureKinds[j].widthMm = (word) piece->widthMm;
+                furnitureKinds[j].heightMm = (word) piece->heightMm;
+                furnitureKinds[j].count = 0;
             }
-            kinds[j].n++;
+            furnitureKinds[j].count++;
         }
     }
 }
@@ -463,50 +484,55 @@ CollectKinds(void)
 /***********************************************************************
  *              Kapitel Titelblatt
  ***********************************************************************/
-/* Zimmer: alle Texte mit der Marke MARK_ROOM; aus zwei Zeilen wird eine */
+/* Zimmer: alle Texte mit der Marke MARK_ROOM; aus zwei Zeilen wird
+ * eine, indem der Zeilenumbruch im Zimmernamen durch ": " ersetzt
+ * wird. Die Ueberschrift kommt erst vor dem ersten Zimmer. Zu lange
+ * Namen werden ausgelassen. */
 static void
 ListRooms(void)
 {
-    char  txt[120], *z;
-    optr  o, ward;
-    word  id, len, n = 0;
+    char  labelText[120], *textPointer;
+    optr  object, wardObject;
+    word  catalogId, textLength, roomCount = 0;
     WWFixedAsDWord width;
 
-    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) {
-        if (GetMark(o, &id, &width) != MARK_ROOM) continue;
-        ward = @call o::MSG_GOVG_GET_VIS_WARD_OD();
-        len = @call ward::MSG_VIS_TEXT_GET_TEXT_SIZE();
-        if (len > sizeof(txt) - 1 || !Room()) continue;
-        @call ward::MSG_VIS_TEXT_GET_ALL_PTR(txt);
-        if (!n++) Ln('=', @StrBook, 6, 0, 0, 0);
-        Beg('-');
-        for (z = txt; *z; z++) {
-            if (*z == '\r') AddS(": ");
-            else { *bk++ = *z; *bk = 0; }
+    for (object = FirstChildObject(activeBody, FALSE); object; object = NextChildObject(object)) {
+        if (ReadObjectMark(object, &catalogId, &width) != MARK_ROOM) continue;
+        wardObject = @call object::MSG_GOVG_GET_VIS_WARD_OD();
+        textLength = @call wardObject::MSG_VIS_TEXT_GET_TEXT_SIZE();
+        if (textLength > sizeof(labelText) - 1 || !AppendRoomLine()) continue;
+        @call wardObject::MSG_VIS_TEXT_GET_ALL_PTR(labelText);
+        if (!roomCount++) AppendBookLine('=', @StrBook, 6, 0, 0, 0);
+        BeginBookLine('-');
+        for (textPointer = labelText; *textPointer; textPointer++) {
+            if (*textPointer == '\r') AppendBookText(": ");
+            else { *bookTextEnd++ = *textPointer; *bookTextEnd = 0; }
         }
-        Nl();
+        AppendBookNewline();
     }
 }
 
+/* Titelblatt: 3D-Bild, Aussenmasse, Massstab, Zahlen zum Haus und die
+ * Hinweise zum Benutzen des Hefts. */
 static void
 WriteTitle(void)
 {
-    word i, n = 0;
+    word i, furnitureCount = 0;
 
-    for (i = 0; i < nPieces; i++) if (!(syms[pieces[i].id].flags & SF_ELEC)) n++;
-    Ln('#', @StrBook, 0, 0, 0, 0);
-    Beg('@'); AddS("T"); Nl();
-    Ln('=', @StrBook, 1, 0, 0, 0);
-    Ln('-', @StrBook, 2, hX1 - hX0, hY1 - hY0, depthMm);
-    Ln('-', @StrBook, 3, dollScale, DollMm(170), 0);
-    Ln('-', @StrBook, 4, nBoards, nOpens, n);
-    if (elLamps) Ln('-', @StrBook, 5, elLamps, elLeds, 0);
+    for (i = 0; i < pieceCount; i++) if (!(catalogPieces[pieces[i].catalogId].symbolFlags & SYMBOL_FLAG_ELECTRIC)) furnitureCount++;
+    AppendBookLine('#', @StrBook, 0, 0, 0, 0);
+    BeginBookLine('@'); AppendBookText("T"); AppendBookNewline();
+    AppendBookLine('=', @StrBook, 1, 0, 0, 0);
+    AppendBookLine('-', @StrBook, 2, houseMaxXMm - houseMinXMm, houseMaxYMm - houseMinYMm, houseDepthMm);
+    AppendBookLine('-', @StrBook, 3, dollScaleDenominator, DollScaleMm(170), 0);
+    AppendBookLine('-', @StrBook, 4, boardCount, openingCount, furnitureCount);
+    if (electricLampCount) AppendBookLine('-', @StrBook, 5, electricLampCount, electricLedCount, 0);
     ListRooms();
-    Ln('=', @StrBook, 7, 0, 0, 0);
-    Ln('-', @StrBook, 8, 0, 0, 0);
-    Ln('-', @StrBook, 9, 0, 0, 0);
-    Ln('-', @StrBook, 10, 0, 0, 0);
-    Ln('!', @StrBook, 11, 0, 0, 0);
+    AppendBookLine('=', @StrBook, 7, 0, 0, 0);
+    AppendBookLine('-', @StrBook, 8, 0, 0, 0);
+    AppendBookLine('-', @StrBook, 9, 0, 0, 0);
+    AppendBookLine('-', @StrBook, 10, 0, 0, 0);
+    AppendBookLine('!', @StrBook, 11, 0, 0, 0);
 }
 
 /***********************************************************************
@@ -518,431 +544,501 @@ WriteTitle(void)
 static void
 WriteShop(void)
 {
-    word   i, j, k, forms = 0;
-    Board  *b;
-    sdword wallA = 0, floorA = 0, roofA = 0, paintA, foilA = 0, sum[NUNIT], a, len, w, h;
-    word   sw, sh, sd;
-    const Source *q = &sources[elSource];
+    word   i, j, formCount = 0, ledWithReserve;
+    word   thicknessAlreadyListed, platesWithThickness;
+    Board  *board;
+    sdword wallAreaQcm = 0, floorAreaQcm = 0, roofAreaQcm = 0, paintAreaQcm, foilAreaQcm = 0;
+    sdword materialSums[UNIT_COUNT], boardAreaQcm, partTotalCount, partLengthMm, houseWidthMm, houseHeightMm;
+    word   symbolWidth, symbolHeight, depthMm;
+    const PowerSource *powerSource = &powerSources[electricSourceIndex];
 
-    w = hX1 - hX0;
-    h = hY1 - hY0;
+    houseWidthMm = houseMaxXMm - houseMinXMm;
+    houseHeightMm = houseMaxYMm - houseMinYMm;
+    /* Alle Flaechen unten in Quadratzentimetern: Millimeter mal
+     * Millimeter durch 100. */
     /* ---- Holz ---- */
-    Ln('#', @StrBook, 14, 0, 0, 0);
-    Ln('=', @StrShop, 0, 0, 0, 0);
-    for (i = 0; i < nPlates; i++) {
-        for (k = 0, j = 0; j < i; j++) if (plateTh[j] == plateTh[i]) k = 1;
-        if (k || !Room()) continue;             /* diese Dicke steht schon da */
-        for (j = i; j < nPlates; j++) if (plateTh[j] == plateTh[i]) k++;
-        Beg('*');
-        bk = PutF(bk, @StrShop, 1, k, plateTh[i], 0);
-        Add(@StrMaterial, matNo);
-        bk = PutF(bk, @StrShop, 2, plateW, plateH, 0);
-        Nl();
+    AppendBookLine('#', @StrBook, 14, 0, 0, 0);
+    AppendBookLine('=', @StrShop, 0, 0, 0, 0);
+    /* Platten je Dicke einmal auffuehren: thicknessAlreadyListed sagt,
+     * ob diese Dicke schon in der Liste steht, platesWithThickness
+     * zaehlt die Platten dieser Dicke. */
+    for (i = 0; i < plateCount; i++) {
+        for (thicknessAlreadyListed = 0, j = 0; j < i; j++) if (plateThicknessMm[j] == plateThicknessMm[i]) thicknessAlreadyListed = 1;
+        if (thicknessAlreadyListed || !AppendRoomLine()) continue;             /* diese Dicke steht schon da */
+        for (platesWithThickness = thicknessAlreadyListed, j = i; j < plateCount; j++) if (plateThicknessMm[j] == plateThicknessMm[i]) platesWithThickness++;
+        BeginBookLine('*');
+        bookTextEnd = AppendFormattedField(bookTextEnd, @StrShop, 1, platesWithThickness, plateThicknessMm[i], 0);
+        AppendBookField(@StrMaterial, materialIndex);
+        bookTextEnd = AppendFormattedField(bookTextEnd, @StrShop, 2, plateWidthMm, plateHeightMm, 0);
+        AppendBookNewline();
     }
-    if (nTooBig) Ln('!', @StrShop, 3, nTooBig, 0, 0);
-    Ln('>', @StrShop, 4, 0, 0, 0);
+    if (tooBigCount) AppendBookLine('!', @StrShop, 3, tooBigCount, 0, 0);
+    AppendBookLine('>', @StrShop, 4, 0, 0, 0);
 
     /* ---- Oberflaechen ---- */
-    paintA = w * h / 100;                       /* Rueckwand aussen */
-    wallA = w * h / 100;                        /* ... und innen */
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        a = CutLen(b) * depthMm / 100;
-        switch (b->cls) {
-            case BC_OUTER: wallA += a; paintA += a; break;
-            case BC_INNER: wallA += 2 * a; break;
-            case BC_BASE:  floorA += a; break;
-            case BC_FLOOR: floorA += a; paintA += a; break;     /* Decke */
-            case BC_ROOF:  roofA += a; paintA += a; break;
+    /* Rueckwand aussen streichen, innen tapezieren */
+    paintAreaQcm = houseWidthMm * houseHeightMm / 100;                       /* Rueckwand aussen */
+    wallAreaQcm = houseWidthMm * houseHeightMm / 100;                        /* ... und innen */
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        /* Brettflaeche: Zuschnittlaenge mal Haustiefe. Aussenwaende
+         * werden innen tapeziert und aussen gestrichen, Zwischenwaende
+         * beidseitig tapeziert, Boeden belegt und von unten (Decke)
+         * gestrichen, das Dach gedeckt und gestrichen. */
+        boardAreaQcm = CutLen(board) * houseDepthMm / 100;
+        switch (board->boardClass) {
+            case BOARD_CLASS_OUTER: wallAreaQcm += boardAreaQcm; paintAreaQcm += boardAreaQcm; break;
+            case BOARD_CLASS_INNER: wallAreaQcm += 2 * boardAreaQcm; break;
+            case BOARD_CLASS_BASE:  floorAreaQcm += boardAreaQcm; break;
+            case BOARD_CLASS_FLOOR: floorAreaQcm += boardAreaQcm; paintAreaQcm += boardAreaQcm; break;     /* Decke */
+            case BOARD_CLASS_ROOF:  roofAreaQcm += boardAreaQcm; paintAreaQcm += boardAreaQcm; break;
         }
     }
-    wallA = wallA * 115 / 100;
-    Ln('=', @StrShop, 5, 0, 0, 0);
-    Ln('*', @StrShop, 6, Ceil(wallA, 1247), wallA, 0);
-    Ln('*', @StrShop, 7, floorA, 0, 0);
-    if (roofA) Ln('*', @StrShop, 8, roofA, 0, 0);
-    Ln('*', @StrShop, 9, Ceil(paintA / 50, 50) * 50, 0, 0);
-    for (i = 0; i < nOpens; i++)
-        if (opens[i].kind == DK_WINDOW) foilA += (sdword) opens[i].len * opens[i].across / 100 + 1;
-    if (foilA) Ln('*', @StrShop, 10, foilA, 0, 0);
+    wallAreaQcm = wallAreaQcm * 115 / 100;      /* 15 % Zuschlag fuer Verschnitt */
+    AppendBookLine('=', @StrShop, 5, 0, 0, 0);
+    /* Ein Bogen A3 hat 29,7 x 42 cm = rund 1247 qcm */
+    AppendBookLine('*', @StrShop, 6, CeilingDivide(wallAreaQcm, 1247), wallAreaQcm, 0);
+    AppendBookLine('*', @StrShop, 7, floorAreaQcm, 0, 0);
+    if (roofAreaQcm) AppendBookLine('*', @StrShop, 8, roofAreaQcm, 0, 0);
+    /* Farbe: 1 ml deckt etwa 100 qcm einmal, zwei Anstriche sind
+     * paintAreaQcm / 50 ml; auf volle 50 ml aufgerundet */
+    AppendBookLine('*', @StrShop, 9, CeilingDivide(paintAreaQcm / 50, 50) * 50, 0, 0);
+    /* Folie fuer Fenster in den Waenden, je Fenster 1 qcm Reserve */
+    for (i = 0; i < openingCount; i++)
+        if (opens[i].openingKind == DOOR_WINDOW) foilAreaQcm += (sdword) opens[i].length * opens[i].depthWidthMm / 100 + 1;
+    if (foilAreaQcm) AppendBookLine('*', @StrShop, 10, foilAreaQcm, 0, 0);
 
     /* ---- Moebel: Material aller Bauteile zusammenzaehlen ---- */
-    if (nKinds) {
-        memset(sum, 0, sizeof(sum));
-        for (i = 0; i < nKinds; i++) {
-            SymSize(kinds[i].id, &sw, &sh, &sd);
-            MakeFurniture(kinds[i].id, kinds[i].w, kinds[i].h, sd);
-            if (!nMk) forms += kinds[i].n;
-            for (j = 0; j < nMk; j++) {
-                a = (sdword) mk[j].n * kinds[i].n;
-                len = mk[j].a;
-                sum[mk[j].unit] += (mk[j].unit == U_STRIP) ? a * (len + 3)
-                                                           : a * (len * mk[j].b / 100 + 1);
+    if (furnitureKindCount) {
+        memset(materialSums, 0, sizeof(materialSums));
+        for (i = 0; i < furnitureKindCount; i++) {
+            CatalogPieceSize(furnitureKinds[i].catalogId, &symbolWidth, &symbolHeight, &depthMm);
+            MakeFurniture(furnitureKinds[i].catalogId, furnitureKinds[i].widthMm, furnitureKinds[i].heightMm, depthMm);
+            /* Stuecke ohne Bauteile werden geformt (Modelliermasse) */
+            if (!makePartCount) formCount += furnitureKinds[i].count;
+            for (j = 0; j < makePartCount; j++) {
+                partTotalCount = (sdword) makeParts[j].count * furnitureKinds[i].count;
+                partLengthMm = makeParts[j].widthMm;
+                /* Leisten zaehlen als Laenge in mm plus 3 mm je Teil
+                 * zum Ablangen (Herkunft der 3 mm nicht dokumentiert),
+                 * Flaechen als qcm plus 1 qcm Rundungsreserve je Teil */
+                materialSums[makeParts[j].unitKind] += (makeParts[j].unitKind == UNIT_STRIP) ? partTotalCount * (partLengthMm + 3)
+                                                           : partTotalCount * (partLengthMm * makeParts[j].heightMm / 100 + 1);
             }
         }
-        for (i = 0; i < NUNIT; i++) sum[i] = sum[i] * 12 / 10;
-        Ln('=', @StrShop, 11, 0, 0, 0);
-        if (sum[U_WOOD])   Ln('*', @StrShop, 12, Ceil(sum[U_WOOD], 600), FurnTh(), 0);
-        if (sum[U_STRIP])  Ln('*', @StrShop, 13, Ceil(sum[U_STRIP], 1000), StripTh(), 0);
-        if (sum[U_FABRIC]) Ln('*', @StrShop, 14, sum[U_FABRIC], 0, 0);
-        if (sum[U_FOAM])   Ln('*', @StrShop, 15, sum[U_FOAM], 0, 0);
-        if (sum[U_FOIL])   Ln('*', @StrShop, 16, sum[U_FOIL], 0, 0);
-        if (forms)         Ln('*', @StrShop, 17, forms, 0, 0);
+        for (i = 0; i < UNIT_COUNT; i++) materialSums[i] = materialSums[i] * 12 / 10;  /* 20 % Zuschlag */
+        AppendBookLine('=', @StrShop, 11, 0, 0, 0);
+        /* Brettchen 30 x 20 cm = 600 qcm, Leisten 1 m = 1000 mm lang */
+        if (materialSums[UNIT_WOOD])   AppendBookLine('*', @StrShop, 12, CeilingDivide(materialSums[UNIT_WOOD], 600), FurnitureThicknessMm(), 0);
+        if (materialSums[UNIT_STRIP])  AppendBookLine('*', @StrShop, 13, CeilingDivide(materialSums[UNIT_STRIP], 1000), StripThicknessMm(), 0);
+        if (materialSums[UNIT_FABRIC]) AppendBookLine('*', @StrShop, 14, materialSums[UNIT_FABRIC], 0, 0);
+        if (materialSums[UNIT_FOAM])   AppendBookLine('*', @StrShop, 15, materialSums[UNIT_FOAM], 0, 0);
+        if (materialSums[UNIT_FOIL])   AppendBookLine('*', @StrShop, 16, materialSums[UNIT_FOIL], 0, 0);
+        if (formCount)         AppendBookLine('*', @StrShop, 17, formCount, 0, 0);
     }
     /* ---- Elektrik ---- */
-    if (elLamps) {
-        i = elLeds + (elLeds + 9) / 10;         /* 10 % Reserve */
-        Ln('=', @StrShop, 18, 0, 0, 0);
-        Ln('*', @StrShop, 19, i, 0, 0);
-        Ln('*', @StrShop, 20, i, q->ohm, 0);
-        Ln('*', @StrShop, 21, Ceil(elCable, 1000), 0, 0);
-        Ln('*', @StrShop, 22, elSwitches ? elSwitches : 1, 0, 0);
-        Ln('*', @StrShop, 23, q->maxMa, 0, 0);
-        Ln('*', @StrShop, 24, 0, 0, 0);
-        Ln('*', @StrShop, 25 + elSource, 0, 0, 0);
+    if (electricLampCount) {
+        /* Leuchtdioden und Widerstaende mit 10 % Reserve, aufgerundet */
+        ledWithReserve = electricLedCount + (electricLedCount + 9) / 10;         /* 10 % Reserve */
+        AppendBookLine('=', @StrShop, 18, 0, 0, 0);
+        AppendBookLine('*', @StrShop, 19, ledWithReserve, 0, 0);
+        AppendBookLine('*', @StrShop, 20, ledWithReserve, powerSource->resistorOhm, 0);
+        AppendBookLine('*', @StrShop, 21, CeilingDivide(electricCableMm, 1000), 0, 0);
+        AppendBookLine('*', @StrShop, 22, electricSwitchCount ? electricSwitchCount : 1, 0, 0);
+        AppendBookLine('*', @StrShop, 23, powerSource->maxMilliamp, 0, 0);
+        AppendBookLine('*', @StrShop, 24, 0, 0, 0);
+        /* Die drei Stromquellen stehen in StrShop als Felder 25 bis 27 */
+        AppendBookLine('*', @StrShop, 25 + electricSourceIndex, 0, 0, 0);
     }
     /* ---- Kleinzeug und Werkzeug ---- */
-    Ln('=', @StrShop, 28, 0, 0, 0);
-    for (i = 29; i <= 34; i++) Ln('*', @StrShop, i, 0, 0, 0);
-    if (elLamps) Ln('*', @StrShop, 35, 0, 0, 0);
-    Ln('>', @StrShop, 36, 0, 0, 0);
+    AppendBookLine('=', @StrShop, 28, 0, 0, 0);
+    for (i = 29; i <= 34; i++) AppendBookLine('*', @StrShop, i, 0, 0, 0);
+    if (electricLampCount) AppendBookLine('*', @StrShop, 35, 0, 0, 0);
+    AppendBookLine('>', @StrShop, 36, 0, 0, 0);
 }
 
 /***********************************************************************
  *              Kapitel Zuschnitt
  ***********************************************************************/
+/* Kapitel Zuschnitt: Teileliste mit Buchstaben, Oeffnungen in Brettern
+ * und Rueckwand, dann der Zuschnittplan je Platte. */
 static void
 WriteCut(void)
 {
-    word    i, j, holes = 0;
-    Part    *p;
-    Opening *o;
-    Board   *b;
-    Piece   *f;
-    sdword  dist;
-    Boolean slant = FALSE;
+    word    i, openingLineCount, holeCount = 0;
+    Part    *partGroup;
+    Opening *opening;
+    Board   *board;
+    Piece   *furniturePiece;
+    sdword  signedDistance;
+    Boolean hasSlantedBoard = FALSE;
 
-    Ln('#', @StrBook, 15, 0, 0, 0);
-    Ln('>', @StrCut, 1, 0, 0, 0);
-    Ln(';', @StrCut, 0, 0, 0, 0);
-    for (i = 0; i < nParts && Room(); i++) {
-        p = &parts[i];
-        if (boards[p->board].dir == BD_SLANT) slant = TRUE;
-        Beg(':');
-        bk = PutLetter(bk, i);
-        AddS("\t"); AddN(p->n);
-        AddS("\t"); Add(@StrClass, p->cls);
-        AddS("\t"); AddCm(p->len); AddS(" x "); AddCm(depthMm);
-        AddS("\t"); AddN(p->th); AddS(" mm");
-        Nl();
+    AppendBookLine('#', @StrBook, 15, 0, 0, 0);
+    AppendBookLine('>', @StrCut, 1, 0, 0, 0);
+    AppendBookLine(';', @StrCut, 0, 0, 0, 0);
+    for (i = 0; i < partCount && AppendRoomLine(); i++) {
+        partGroup = &parts[i];
+        if (boards[partGroup->boardIndex].directionKind == BOARD_SLANTED) hasSlantedBoard = TRUE;
+        BeginBookLine(':');
+        bookTextEnd = AppendPartLetter(bookTextEnd, i);
+        AppendBookText("\t"); AppendBookNumber(partGroup->count);
+        AppendBookText("\t"); AppendBookField(@StrClass, partGroup->boardClass);
+        AppendBookText("\t"); AppendBookCentimeters(partGroup->length); AppendBookText(" x "); AppendBookCentimeters(houseDepthMm);
+        AppendBookText("\t"); AppendBookNumber(partGroup->thickness); AppendBookText(" mm");
+        AppendBookNewline();
     }
-    Beg(':');                                   /* die Rueckwand zuletzt */
-    bk = PutLetter(bk, nParts);
-    AddS("\t"); AddN(nBack);
-    AddS("\t"); Add(@StrMake, 2);
-    AddS("\t"); AddCm(backW); AddS(" x "); AddCm(hY1 - hY0);
-    AddS("\t"); AddN(backMm); AddS(" mm");
-    Nl();
-    Beg(' '); Nl();
-    if (nBack > 1) Ln('>', @StrCut, 17, nBack, 0, 0);
-    if (slant) {
-        Ln('>', @StrCut, 13, 0, 0, 0);
-        Ln('>', @StrCut, 14, 0, 0, 0);
+    BeginBookLine(':');                                   /* die Rueckwand zuletzt, mit dem
+                                         * naechsten Buchstaben nach den Teilen */
+    bookTextEnd = AppendPartLetter(bookTextEnd, partCount);
+    AppendBookText("\t"); AppendBookNumber(backStripCount);
+    AppendBookText("\t"); AppendBookField(@StrMake, 2);
+    AppendBookText("\t"); AppendBookCentimeters(backStripWidthMm); AppendBookText(" x "); AppendBookCentimeters(houseMaxYMm - houseMinYMm);
+    AppendBookText("\t"); AppendBookNumber(backWallThicknessMm); AppendBookText(" mm");
+    AppendBookNewline();
+    BeginBookLine(' '); AppendBookNewline();
+    if (backStripCount > 1) AppendBookLine('>', @StrCut, 17, backStripCount, 0, 0);
+    if (hasSlantedBoard) {
+        AppendBookLine('>', @StrCut, 13, 0, 0, 0);
+        AppendBookLine('>', @StrCut, 14, 0, 0, 0);
     }
 
-    /* Oeffnungen in Brettern */
-    for (i = 0, j = 0; i < nOpens; i++) {
-        o = &opens[i];
-        if (o->board == 0xffff || !Room()) continue;
-        if (!j++) Ln('=', @StrCut, 2, 0, 0, 0);
-        b = &boards[o->board];
-        Beg('-');
-        Add(@StrCut, 3);
-        bk = PutLetter(bk, b->part);
-        AddS(": ");
-        Add(@StrOpen, o->kind);
-        bk = PutF(bk, @StrCut, 5, o->len, o->across, 0);
-        if (b->dir == BD_VERT) {
-            dist = b->y1 + b->e1 - o->y - (o->len + 1) / 2;
-            bk = PutF(bk, @StrCut, 6, (dist < 0) ? 0 : dist, 0, 0);
+    /* Oeffnungen in Brettern: Lage vom unteren Ende (senkrechtes Brett)
+     * oder vom linken Ende (waagrechtes oder schraeges Brett) bis zur
+     * Kante der Oeffnung, nicht bis zu ihrer Mitte. Beim schraegen
+     * Brett wird der waagrechte Abstand mit Brettlaenge durch
+     * waagrechten Abstand auf die Schraege umgerechnet. Negative
+     * Werte werden als 0 geschrieben. */
+    for (i = 0, openingLineCount = 0; i < openingCount; i++) {
+        opening = &opens[i];
+        if (opening->boardIndex == 0xffff || !AppendRoomLine()) continue;
+        if (!openingLineCount++) AppendBookLine('=', @StrCut, 2, 0, 0, 0);
+        board = &boards[opening->boardIndex];
+        BeginBookLine('-');
+        AppendBookField(@StrCut, 3);
+        bookTextEnd = AppendPartLetter(bookTextEnd, board->partIndex);
+        AppendBookText(": ");
+        AppendBookField(@StrOpen, opening->openingKind);
+        bookTextEnd = AppendFormattedField(bookTextEnd, @StrCut, 5, opening->length, opening->depthWidthMm, 0);
+        if (board->directionKind == BOARD_VERTICAL) {
+            signedDistance = board->y1 + board->endAllowanceMm - opening->centerYMm - (opening->length + 1) / 2;
+            bookTextEnd = AppendFormattedField(bookTextEnd, @StrCut, 6, (signedDistance < 0) ? 0 : signedDistance, 0, 0);
         } else {
             /* waagrecht oder schraeg: vom linken Ende aus gemessen */
-            dist = (o->x - b->x0) * BoardLen(b) / (b->x1 - b->x0) + b->e0 - o->len / 2;
-            bk = PutF(bk, @StrCut, 7, (dist < 0) ? 0 : dist, 0, 0);
+            signedDistance = (opening->centerXMm - board->x0) * BoardLengthMm(board) / (board->x1 - board->x0) + board->startAllowanceMm - opening->length / 2;
+            bookTextEnd = AppendFormattedField(bookTextEnd, @StrCut, 7, (signedDistance < 0) ? 0 : signedDistance, 0, 0);
         }
-        Nl();
+        AppendBookNewline();
     }
-    /* Ausschnitte in der Rueckwand: Fenster und Tueren aus dem Katalog */
-    for (i = 0; i < nPieces; i++) {
-        f = &pieces[i];
-        if (!(syms[f->id].flags & SF_HOLE) || !Room()) continue;
-        if (!holes++) Ln('=', @StrCut, 8, 0, 0, 0);
-        Beg('-');
-        Add(@StrSyms, f->id);
-        bk = PutF(bk, @StrCut, 9, f->w, f->h, 0);
-        dist = hY1 - f->y - f->h / 2;
-        bk = PutF(bk, @StrCut, 10, f->x - f->w / 2 - hX0, (dist < 0) ? 0 : dist, 0);
-        Nl();
+    /* Ausschnitte in der Rueckwand: Fenster und Tueren aus dem Katalog,
+     * Lage von links und von unten bis zur Kante, von vorn gesehen */
+    for (i = 0; i < pieceCount; i++) {
+        furniturePiece = &pieces[i];
+        if (!(catalogPieces[furniturePiece->catalogId].symbolFlags & SYMBOL_FLAG_HOLE) || !AppendRoomLine()) continue;
+        if (!holeCount++) AppendBookLine('=', @StrCut, 8, 0, 0, 0);
+        BeginBookLine('-');
+        AppendBookField(@StrSyms, furniturePiece->catalogId);
+        bookTextEnd = AppendFormattedField(bookTextEnd, @StrCut, 9, furniturePiece->widthMm, furniturePiece->heightMm, 0);
+        signedDistance = houseMaxYMm - furniturePiece->centerYMm - furniturePiece->heightMm / 2;
+        bookTextEnd = AppendFormattedField(bookTextEnd, @StrCut, 10, furniturePiece->centerXMm - furniturePiece->widthMm / 2 - houseMinXMm, (signedDistance < 0) ? 0 : signedDistance, 0);
+        AppendBookNewline();
     }
 
     /* Platten */
-    if (nPlates) Ln('=', @StrCut, 11, 0, 0, 0);
-    if (nTooBig) Ln('!', @StrCut, 15, nTooBig, 0, 0);
-    if (nPlates) Ln('>', @StrCut, 16, 0, 0, 0);
-    for (i = 0; i < nPlates && Room(); i++) {
-        Ln('=', @StrCut, 12, i + 1, plateTh[i], 0);
-        Beg('@'); AddS("P"); AddN(i); Nl();
+    if (plateCount) AppendBookLine('=', @StrCut, 11, 0, 0, 0);
+    if (tooBigCount) AppendBookLine('!', @StrCut, 15, tooBigCount, 0, 0);
+    if (plateCount) AppendBookLine('>', @StrCut, 16, 0, 0, 0);
+    for (i = 0; i < plateCount && AppendRoomLine(); i++) {
+        AppendBookLine('=', @StrCut, 12, i + 1, plateThicknessMm[i], 0);
+        BeginBookLine('@'); AppendBookText("P"); AppendBookNumber(i); AppendBookNewline();
     }
 }
 
 /***********************************************************************
  *              Kapitel Bauschritte
  ***********************************************************************/
-static word stepNo;
+static word buildStepNumber;
 
-/* ein Schritt: Nummer, Titel (Feld n), Bild oder 0, Text (Feld n + 1) */
+/* ein Schritt: Nummer, Titel (Feld titleFieldIndex in StrStep), Bild
+ * pictureLine ('0' bis '5' fuer @S0 bis @S5) oder 0, Text (Feld
+ * titleFieldIndex + 1) */
 static void
-Step(word n, char pic)
+Step(word titleFieldIndex, char pictureLine)
 {
-    if (!Room()) return;
-    Beg('+');
-    bk = PutF(bk, @StrStep, 0, ++stepNo, 0, 0);
-    Add(@StrStep, n);
-    Nl();
-    if (pic) { Beg('@'); *bk++ = 'S'; *bk++ = pic; *bk = 0; Nl(); }
-    Ln('>', @StrStep, n + 1, 0, 0, 0);
+    if (!AppendRoomLine()) return;
+    BeginBookLine('+');
+    bookTextEnd = AppendFormattedField(bookTextEnd, @StrStep, 0, ++buildStepNumber, 0, 0);
+    AppendBookField(@StrStep, titleFieldIndex);
+    AppendBookNewline();
+    if (pictureLine) { BeginBookLine('@'); *bookTextEnd++ = 'S'; *bookTextEnd++ = pictureLine; *bookTextEnd = 0; AppendBookNewline(); }
+    AppendBookLine('>', @StrStep, titleFieldIndex + 1, 0, 0, 0);
 }
 
+/* Kapitel Bauschritte: Nur Schritte, die zum Haus passen, kommen ins
+ * Heft: Der Schritt zum Aussaegen nur mit Oeffnungen, Lampen nur mit
+ * Lampen, Zwischenboeden und -waende nur, wenn es sie gibt, und so
+ * weiter. fittingPieceCount zaehlt Fenster, Tueren und Treppen
+ * (Kategorie 5 im Katalog), otherPieceCount die uebrige Einrichtung. */
 static void
 WriteSteps(void)
 {
-    word i, have[NCLASS], holes = nOpens, fit = nOpens, other = 0;
+    word i, boardClassCounts[BOARD_CLASS_COUNT], holeCount = openingCount, fittingPieceCount = openingCount, otherPieceCount = 0;
 
-    memset(have, 0, sizeof(have));
-    for (i = 0; i < nBoards; i++) have[boards[i].cls]++;
-    for (i = 0; i < nPieces; i++) {
-        if (syms[pieces[i].id].flags & SF_HOLE) holes++;
-        if (syms[pieces[i].id].cat == 5) fit++;
-        else if (!(syms[pieces[i].id].flags & SF_ELEC)) other++;
+    memset(boardClassCounts, 0, sizeof(boardClassCounts));
+    for (i = 0; i < boardCount; i++) boardClassCounts[boards[i].boardClass]++;
+    for (i = 0; i < pieceCount; i++) {
+        if (catalogPieces[pieces[i].catalogId].symbolFlags & SYMBOL_FLAG_HOLE) holeCount++;
+        if (catalogPieces[pieces[i].catalogId].category == 5) fittingPieceCount++;
+        else if (!(catalogPieces[pieces[i].catalogId].symbolFlags & SYMBOL_FLAG_ELECTRIC)) otherPieceCount++;
     }
-    stepNo = 0;
-    Ln('#', @StrBook, 16, 0, 0, 0);
+    buildStepNumber = 0;
+    AppendBookLine('#', @StrBook, 16, 0, 0, 0);
     Step(1, 0);
-    if (holes)          Step(3, 0);
-    if (elLamps)        Step(5, 0);
+    if (holeCount)          Step(3, 0);
+    if (electricLampCount)        Step(5, 0);
     Step(7, 0);
     Step(9, '0');
-    if (have[BC_FLOOR]) Step(11, '1');
-    if (have[BC_INNER]) Step(13, '2');
+    if (boardClassCounts[BOARD_CLASS_FLOOR]) Step(11, '1');
+    if (boardClassCounts[BOARD_CLASS_INNER]) Step(13, '2');
     Step(15, '3');
-    if (have[BC_ROOF])  Step(17, '4');
-    if (fit)            Step(19, 0);
-    if (elLamps)        Step(21, 0);
-    if (other)          Step(23, '5');
-    Ln('!', @StrStep, 25, 0, 0, 0);
+    if (boardClassCounts[BOARD_CLASS_ROOF])  Step(17, '4');
+    if (fittingPieceCount)            Step(19, 0);
+    if (electricLampCount)        Step(21, 0);
+    if (otherPieceCount)          Step(23, '5');
+    AppendBookLine('!', @StrStep, 25, 0, 0, 0);
 }
 
 /***********************************************************************
  *              Kapitel Moebel
  ***********************************************************************/
+/* Kapitel Moebel: je Art ein Bild, die Masse und die Bauteile aus
+ * MakeFurniture(). Breite und Hoehe sind die wirklichen Masse der
+ * Stuecke auf dem Blatt, die Tiefe kommt aus dem Katalog
+ * (catalogDepthMm), weil sie auf dem Blatt nicht steht. */
 static void
 WriteFurniture(void)
 {
-    word i, j, w, h, d;
-    MakePart *m;
+    word i, j, catalogWidthMm, catalogHeightMm, catalogDepthMm;
+    MakePart *makePart;
 
-    Ln('#', @StrBook, 17, 0, 0, 0);
-    if (!nKinds) { Ln('>', @StrFurn, 3, 0, 0, 0); return; }
-    Ln('>', @StrFurn, 4, FurnTh(), StripTh(), 0);
-    if (elLamps) Ln('>', @StrFurn, 6, 0, 0, 0);
-    for (i = 0; i < nKinds && Room(); i++) {
-        SymSize(kinds[i].id, &w, &h, &d);
-        Beg('=');
-        Add(@StrSyms, kinds[i].id);
-        if (kinds[i].n > 1) bk = PutF(bk, @StrFurn, 0, kinds[i].n, 0, 0);
-        Nl();
-        Beg('@'); AddS("F"); AddN(i); Nl();
-        Ln('>', @StrFurn, 1, kinds[i].w, kinds[i].h, d);
-        MakeFurniture(kinds[i].id, kinds[i].w, kinds[i].h, d);
-        for (j = 0; j < nMk && Room(); j++) {
-            m = &mk[j];
-            Beg('-');
-            AddN(m->n); AddS(" x ");
-            Add(@StrMake, m->name);
-            AddS(": ");
-            AddCm(m->a);
-            if (m->unit == U_STRIP) Add(@StrFurn, 5);
-            else { AddS(" x "); AddCm(m->b); AddS(" cm"); }
-            if (m->unit) { AddS(","); Add(@StrUnit, m->unit); }
-            Nl();
+    AppendBookLine('#', @StrBook, 17, 0, 0, 0);
+    if (!furnitureKindCount) { AppendBookLine('>', @StrFurn, 3, 0, 0, 0); return; }
+    AppendBookLine('>', @StrFurn, 4, FurnitureThicknessMm(), StripThicknessMm(), 0);
+    if (electricLampCount) AppendBookLine('>', @StrFurn, 6, 0, 0, 0);
+    for (i = 0; i < furnitureKindCount && AppendRoomLine(); i++) {
+        CatalogPieceSize(furnitureKinds[i].catalogId, &catalogWidthMm, &catalogHeightMm, &catalogDepthMm);
+        BeginBookLine('=');
+        AppendBookField(@StrSyms, furnitureKinds[i].catalogId);
+        if (furnitureKinds[i].count > 1) bookTextEnd = AppendFormattedField(bookTextEnd, @StrFurn, 0, furnitureKinds[i].count, 0, 0);
+        AppendBookNewline();
+        BeginBookLine('@'); AppendBookText("F"); AppendBookNumber(i); AppendBookNewline();
+        AppendBookLine('>', @StrFurn, 1, furnitureKinds[i].widthMm, furnitureKinds[i].heightMm, catalogDepthMm);
+        MakeFurniture(furnitureKinds[i].catalogId, furnitureKinds[i].widthMm, furnitureKinds[i].heightMm, catalogDepthMm);
+        for (j = 0; j < makePartCount && AppendRoomLine(); j++) {
+            makePart = &makeParts[j];
+            BeginBookLine('-');
+            AppendBookNumber(makePart->count); AppendBookText(" x ");
+            AppendBookField(@StrMake, makePart->nameIndex);
+            AppendBookText(": ");
+            AppendBookCentimeters(makePart->widthMm);
+            if (makePart->unitKind == UNIT_STRIP) AppendBookField(@StrFurn, 5);
+            else { AppendBookText(" x "); AppendBookCentimeters(makePart->heightMm); AppendBookText(" cm"); }
+            if (makePart->unitKind) { AppendBookText(","); AppendBookField(@StrUnit, makePart->unitKind); }
+            AppendBookNewline();
         }
-        Beg('>');
-        Add(@StrFurn, 2);
-        Add(@StrTips, kinds[i].id);
-        Nl();
+        BeginBookLine('>');
+        AppendBookField(@StrFurn, 2);
+        AppendBookField(@StrTips, furnitureKinds[i].catalogId);
+        AppendBookNewline();
     }
 }
 
 /***********************************************************************
  *              Kapitel Elektrik
  ***********************************************************************/
+/* Kapitel Elektrik: Warnung, Leitungsplan, Schaltung, Bohrliste und
+ * die Schritte zum Anschliessen. Ohne Lampen steht nur ein Hinweis. */
 static void
 WriteElectric(void)
 {
     word  i;
-    Piece *p;
-    const Source *q = &sources[elSource];
+    Piece *piece;
+    const PowerSource *powerSource = &powerSources[electricSourceIndex];
 
-    Ln('#', @StrBook, 18, 0, 0, 0);
-    if (!elLamps) { Ln('>', @StrElec, 0, 0, 0, 0); return; }
-    Ln('!', @StrElec, 21, 0, 0, 0);
-    if (elSrcPiece == 0xffff) Ln('!', @StrElec, 23, 0, 0, 0);
-    Ln('=', @StrElec, 22, 0, 0, 0);
-    Beg('@'); AddS("W"); Nl();
-    Ln('=', @StrElec, 1, 0, 0, 0);
-    Beg('-'); Add(@StrElec, 2); Add(@StrElec, 3 + elSource); Nl();
-    Ln('-', @StrElec, 6, 0, 0, 0);
-    Ln('-', @StrElec, 7, q->ohm, 0, 0);
-    Ln('-', @StrElec, 8, elLeds, q->ma, elMa);
-    if (elSource == 0) Ln('-', @StrElec, 9, 2000 / (elMa ? elMa : 1), 0, 0);
-    Ln('-', @StrElec, 10, Ceil(elCable, 1000), 0, 0);
-    Ln('=', @StrElec, 11, 0, 0, 0);
-    Ln(';', @StrElec, 12, 0, 0, 0);
-    for (i = 0; i < nPieces && Room(); i++) {
-        p = &pieces[i];
-        if (!(syms[p->id].flags & SF_LIGHT)) continue;
-        Beg(':');
-        Add(@StrSyms, p->id);
-        AddS("\t\t"); AddCm(p->x - hX0);
-        AddS("\t"); AddCm(hY1 - p->y);
-        AddS("\t"); AddN(syms[p->id].p);
-        Nl();
+    AppendBookLine('#', @StrBook, 18, 0, 0, 0);
+    if (!electricLampCount) { AppendBookLine('>', @StrElec, 0, 0, 0, 0); return; }
+    AppendBookLine('!', @StrElec, 21, 0, 0, 0);
+    if (electricSourcePieceIndex == 0xffff) AppendBookLine('!', @StrElec, 23, 0, 0, 0);
+    AppendBookLine('=', @StrElec, 22, 0, 0, 0);
+    BeginBookLine('@'); AppendBookText("W"); AppendBookNewline();
+    AppendBookLine('=', @StrElec, 1, 0, 0, 0);
+    BeginBookLine('-'); AppendBookField(@StrElec, 2); AppendBookField(@StrElec, 3 + electricSourceIndex); AppendBookNewline();
+    AppendBookLine('-', @StrElec, 6, 0, 0, 0);
+    AppendBookLine('-', @StrElec, 7, powerSource->resistorOhm, 0, 0);
+    AppendBookLine('-', @StrElec, 8, electricLedCount, powerSource->milliamp, electricTotalMilliamp);
+    /* Batterien: 2000 mAh angenommen (Herkunft nicht dokumentiert),
+     * Stunden sind Kapazitaet durch Gesamtstrom */
+    if (electricSourceIndex == 0) AppendBookLine('-', @StrElec, 9, 2000 / (electricTotalMilliamp ? electricTotalMilliamp : 1), 0, 0);
+    AppendBookLine('-', @StrElec, 10, CeilingDivide(electricCableMm, 1000), 0, 0);
+    AppendBookLine('=', @StrElec, 11, 0, 0, 0);
+    AppendBookLine(';', @StrElec, 12, 0, 0, 0);
+    for (i = 0; i < pieceCount && AppendRoomLine(); i++) {
+        piece = &pieces[i];
+        if (!(catalogPieces[piece->catalogId].symbolFlags & SYMBOL_FLAG_LIGHT)) continue;
+        BeginBookLine(':');
+        AppendBookField(@StrSyms, piece->catalogId);
+        AppendBookText("\t\t"); AppendBookCentimeters(piece->centerXMm - houseMinXMm);
+        AppendBookText("\t"); AppendBookCentimeters(houseMaxYMm - piece->centerYMm);
+        AppendBookText("\t"); AppendBookNumber(catalogPieces[piece->catalogId].makeValueP);
+        AppendBookNewline();
     }
-    Ln('=', @StrElec, 13, 0, 0, 0);
-    for (i = 14; i <= 20; i++) Ln('*', @StrElec, i, 0, 0, 0);
+    AppendBookLine('=', @StrElec, 13, 0, 0, 0);
+    for (i = 14; i <= 20; i++) AppendBookLine('*', @StrElec, i, 0, 0, 0);
 }
 
 /***********************************************************************
  *              Kapitel Pruefung
  ***********************************************************************/
-/* eine Zeile: "In Ordnung" oder "Hinweis", Feld n von StrCheck */
+/* eine Zeile: "In Ordnung" (isOk) oder "Hinweis", Feld fieldIndex von
+ * StrCheck mit bis zu drei Zahlen */
 static void
-Say(Boolean ok, word n, sdword a, sdword b, sdword c)
+AddCheckLine(Boolean isOk, word fieldIndex, sdword firstValue, sdword secondValue, sdword thirdValue)
 {
-    if (!Room()) return;
-    Beg('-');
-    Add(@StrCheck, ok ? 0 : 1);
-    bk = PutF(bk, @StrCheck, n, a, b, c);
-    Nl();
+    if (!AppendRoomLine()) return;
+    BeginBookLine('-');
+    AppendBookField(@StrCheck, isOk ? 0 : 1);
+    bookTextEnd = AppendFormattedField(bookTextEnd, @StrCheck, fieldIndex, firstValue, secondValue, thirdValue);
+    AppendBookNewline();
 }
 
-/* dasselbe mit dem Namen eines Moebels davor */
+/* dasselbe mit dem Namen eines Moebels davor, immer als Hinweis */
 static void
-SayPiece(word id, word n)
+AddPieceCheckLine(word catalogId, word fieldIndex)
 {
-    if (!Room()) return;
-    Beg('-');
-    Add(@StrCheck, 1);
-    Add(@StrSyms, id);
-    Add(@StrCheck, n);
-    Nl();
+    if (!AppendRoomLine()) return;
+    BeginBookLine('-');
+    AppendBookField(@StrCheck, 1);
+    AppendBookField(@StrSyms, catalogId);
+    AppendBookField(@StrCheck, fieldIndex);
+    AppendBookNewline();
 }
 
+/* Kapitel Pruefung: Faustregeln zum Haus, jeder Punkt als "In Ordnung"
+ * oder "Hinweis". Geprueft werden Bretter, Plattengroesse, lichte
+ * Hoehe, durchhaengende Bretter, Tiefe, Oeffnungen ohne Brett, Moebel
+ * in Brettern oder ausserhalb und die Elektrik. */
 static void
 WriteCheck(void)
 {
-    word   i, j, n, base = 0, outer = 0, bad = 0;
-    Board  *b, *c;
-    Piece  *p;
-    sdword gap, low = 0x7fffffff, t;
+    word   i, j, supportCount, orphanOpeningCount, baseBoardCount = 0, outerWallCount = 0, badPieceCount = 0;
+    Board  *board, *secondBoard;
+    Piece  *piece;
+    sdword gapMm, lowestClearHeightMm = 0x7fffffff, boardCenterXMm, overlapAllowanceMm;
 
-    Ln('#', @StrBook, 19, 0, 0, 0);
-    Say(TRUE, 2, nBoards, hX1 - hX0, hY1 - hY0);
-    for (i = 0; i < nBoards; i++) {
-        if (boards[i].cls == BC_BASE) base++;
-        if (boards[i].cls == BC_OUTER) outer++;
+    AppendBookLine('#', @StrBook, 19, 0, 0, 0);
+    AddCheckLine(TRUE, 2, boardCount, houseMaxXMm - houseMinXMm, houseMaxYMm - houseMinYMm);
+    for (i = 0; i < boardCount; i++) {
+        if (boards[i].boardClass == BOARD_CLASS_BASE) baseBoardCount++;
+        if (boards[i].boardClass == BOARD_CLASS_OUTER) outerWallCount++;
     }
-    if (base && outer >= 2) Say(TRUE, 3, 0, 0, 0); else Say(FALSE, 4, 0, 0, 0);
-    if (nTooBig) Say(FALSE, 6, nTooBig, plateW, plateH);
-    else         Say(TRUE, 5, plateW, plateH, 0);
+    if (baseBoardCount && outerWallCount >= 2) AddCheckLine(TRUE, 3, 0, 0, 0); else AddCheckLine(FALSE, 4, 0, 0, 0);
+    if (tooBigCount) AddCheckLine(FALSE, 6, tooBigCount, plateWidthMm, plateHeightMm);
+    else         AddCheckLine(TRUE, 5, plateWidthMm, plateHeightMm, 0);
 
-    /* lichte Hoehe zwischen zwei Boeden; durchhaengende Bretter */
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        if (b->dir != BD_HORIZ) continue;
-        t = (b->x0 + b->x1) / 2;
-        for (j = 0; j < nBoards; j++) {
-            c = &boards[j];
-            if (c->dir != BD_HORIZ || c->y0 >= b->y0 || t < c->x0 || t > c->x1) continue;
-            gap = b->y0 - c->y0 - (b->th + c->th) / 2;
-            if (gap < low) low = gap;
+    /* Lichte Hoehe zwischen zwei Boeden: Fuer jeden waagrechten Boden
+     * den naechsten Boden darunter suchen, der seine Mitte noch
+     * traegt, und den Abstand der Oberflaechen merken
+     * (lowestClearHeightMm). Daneben: Ein duennes, langes Brett ohne
+     * Zwischenwand darunter kann durchhaengen. */
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        if (board->directionKind != BOARD_HORIZONTAL) continue;
+        boardCenterXMm = (board->x0 + board->x1) / 2;
+        for (j = 0; j < boardCount; j++) {
+            secondBoard = &boards[j];
+            if (secondBoard->directionKind != BOARD_HORIZONTAL || secondBoard->y0 >= board->y0 || boardCenterXMm < secondBoard->x0 || boardCenterXMm > secondBoard->x1) continue;
+            gapMm = board->y0 - secondBoard->y0 - (board->thickness + secondBoard->thickness) / 2;
+            if (gapMm < lowestClearHeightMm) lowestClearHeightMm = gapMm;
         }
-        if (b->cls == BC_BASE || b->th >= 6 || CutLen(b) <= 600) continue;
-        for (n = 0, j = 0; j < nBoards; j++) {  /* steht eine Wand darunter? */
-            c = &boards[j];
-            if (c->cls == BC_INNER && c->x0 > b->x0 && c->x0 < b->x1 &&
-                AbsL(c->y0 - b->y0) <= b->th) n++;
+        if (board->boardClass == BOARD_CLASS_BASE || board->thickness >= 6 || CutLen(board) <= 600) continue;
+        for (supportCount = 0, j = 0; j < boardCount; j++) {  /* steht eine Wand darunter? */
+            secondBoard = &boards[j];
+            if (secondBoard->boardClass == BOARD_CLASS_INNER && secondBoard->x0 > board->x0 && secondBoard->x0 < board->x1 &&
+                AbsoluteMm(secondBoard->y0 - board->y0) <= board->thickness) supportCount++;
         }
-        if (!n) Say(FALSE, 19, b->th, 0, 0);
+        if (!supportCount) AddCheckLine(FALSE, 19, board->thickness, 0, 0);
     }
-    if (low != 0x7fffffff) {
-        if (low * dollScale >= 2200) Say(TRUE, 7, low, 0, 0);
-        else                         Say(FALSE, 8, low, low * dollScale / 10, 0);
+    /* 2200 mm im Vorbild sind 2,20 m Raumhoehe: lichte Hoehe am Modell
+     * mal Massstabsnenner muss sie erreichen */
+    if (lowestClearHeightMm != 0x7fffffff) {
+        if (lowestClearHeightMm * dollScaleDenominator >= 2200) AddCheckLine(TRUE, 7, lowestClearHeightMm, 0, 0);
+        else                         AddCheckLine(FALSE, 8, lowestClearHeightMm, lowestClearHeightMm * dollScaleDenominator / 10, 0);
     }
-    Say(depthMm <= 400, (depthMm <= 400) ? 13 : 14, depthMm, 0, 0);
-    /* knapp zu tief fuer zwei Streifen je Platte? */
-    if (depthMm <= plateH && 2 * depthMm + KERF > plateH && 2 * depthMm <= plateH + 60)
-        Say(FALSE, 21, (plateH - KERF) / 20 * 10, 0, 0);
-    for (n = 0, i = 0; i < nOpens; i++) if (opens[i].board == 0xffff) n++;
-    if (n) Say(FALSE, 12, n, 0, 0);
+    AddCheckLine(houseDepthMm <= 400, (houseDepthMm <= 400) ? 13 : 14, houseDepthMm, 0, 0);
+    /* Knapp zu tief fuer zwei Streifen je Platte? Dann die groesste
+     * Tiefe in ganzen Zentimetern vorschlagen, bei der zwei Streifen
+     * plus Schnittfuge noch auf die Platte passen:
+     * (Plattenhoehe - Fuge) / 2, abgerundet auf 10 mm. */
 
-    /* Moebel in Brettern oder ausserhalb */
-    for (i = 0; i < nPieces; i++) {
-        p = &pieces[i];
-        if ((syms[p->id].flags & (SF_POWER | SF_PART)) || p->id == SYM_LANTERN) continue;
-        if (p->x < hX0 || p->x > hX1 || p->y < hY0 || p->y > hY1) {
-            SayPiece(p->id, 10);
-            bad++;
+    if (houseDepthMm <= plateHeightMm && 2 * houseDepthMm + SAW_KERF_MM > plateHeightMm && 2 * houseDepthMm <= plateHeightMm + 60)
+        AddCheckLine(FALSE, 21, (plateHeightMm - SAW_KERF_MM) / 20 * 10, 0, 0);
+    for (orphanOpeningCount = 0, i = 0; i < openingCount; i++) if (opens[i].boardIndex == 0xffff) orphanOpeningCount++;
+    if (orphanOpeningCount) AddCheckLine(FALSE, 12, orphanOpeningCount, 0, 0);
+
+    /* Moebel in Brettern oder ausserhalb: Stromquelle, Schalter,
+     * Verteiler und die Laterne sind ausgenommen; warum die Laterne,
+     * ist nicht dokumentiert. Ein Stueck ragt in ein Brett, wenn sich
+     * ihre Rechtecke um mehr als die halbe Brettdicke minus 3 mm
+     * decken; 3 mm Deckung sind also erlaubt. */
+
+    for (i = 0; i < pieceCount; i++) {
+        piece = &pieces[i];
+        if ((catalogPieces[piece->catalogId].symbolFlags & (SYMBOL_FLAG_POWER | SYMBOL_FLAG_ELECTRIC_PART)) || piece->catalogId == CATALOG_LANTERN) continue;
+        if (piece->centerXMm < houseMinXMm || piece->centerXMm > houseMaxXMm || piece->centerYMm < houseMinYMm || piece->centerYMm > houseMaxYMm) {
+            AddPieceCheckLine(piece->catalogId, 10);
+            badPieceCount++;
             continue;
         }
-        for (j = 0; j < nBoards; j++) {
-            b = &boards[j];
-            if (b->dir == BD_SLANT) continue;
-            t = b->th / 2 - 3;                  /* 3 mm duerfen sich decken */
-            if (t < 0) t = 0;
-            if (p->x + p->w / 2 <= b->x0 - t || p->x - p->w / 2 >= b->x1 + t ||
-                p->y + p->h / 2 <= b->y0 - t || p->y - p->h / 2 >= b->y1 + t) continue;
-            SayPiece(p->id, 9);
-            bad++;
+        for (j = 0; j < boardCount; j++) {
+            board = &boards[j];
+            if (board->directionKind == BOARD_SLANTED) continue;
+            overlapAllowanceMm = board->thickness / 2 - 3;                  /* 3 mm duerfen sich decken */
+            if (overlapAllowanceMm < 0) overlapAllowanceMm = 0;
+            if (piece->centerXMm + piece->widthMm / 2 <= board->x0 - overlapAllowanceMm || piece->centerXMm - piece->widthMm / 2 >= board->x1 + overlapAllowanceMm ||
+                piece->centerYMm + piece->heightMm / 2 <= board->y0 - overlapAllowanceMm || piece->centerYMm - piece->heightMm / 2 >= board->y1 + overlapAllowanceMm) continue;
+            AddPieceCheckLine(piece->catalogId, 9);
+            badPieceCount++;
             break;
         }
     }
-    if (nPieces && !bad) Say(TRUE, 11, 0, 0, 0);
+    if (pieceCount && !badPieceCount) AddCheckLine(TRUE, 11, 0, 0, 0);
 
     /* Elektrik */
-    if (elLamps) {
-        if (elSrcPiece == 0xffff) Say(FALSE, 15, 0, 0, 0);
-        else if (elMa > sources[elSource].maxMa) Say(FALSE, 16, elMa, sources[elSource].maxMa, 0);
-        else Say(TRUE, 17, elMa, 0, 0);
-        if (!elSwitches) Say(FALSE, 18, 0, 0, 0);
+    if (electricLampCount) {
+        if (electricSourcePieceIndex == 0xffff) AddCheckLine(FALSE, 15, 0, 0, 0);
+        else if (electricTotalMilliamp > powerSources[electricSourceIndex].maxMilliamp) AddCheckLine(FALSE, 16, electricTotalMilliamp, powerSources[electricSourceIndex].maxMilliamp, 0);
+        else AddCheckLine(TRUE, 17, electricTotalMilliamp, 0, 0);
+        if (!electricSwitchCount) AddCheckLine(FALSE, 18, 0, 0, 0);
     }
-    Ln('>', @StrCheck, 20, 0, 0, 0);
+    AppendBookLine('>', @StrCheck, 20, 0, 0, 0);
 }
 
 /***********************************************************************
  *              BuildBook
  ***********************************************************************
- * ZWECK:       Text des ganzen Hefts schreiben. Setzt Analyse(),
- *              PackPlates(), SumElectric() und CollectKinds() voraus.
- * PARAMETER:   out  Puffer mit BOOK_MAX Zeichen
+ * ZWECK:       Text des ganzen Hefts schreiben. Setzt AnalysePlan(),
+ *              PackPlates(), SumElectricLoad() und CollectKinds() voraus.
+ * PARAMETER:   outputText  Puffer mit BOOK_MAX Zeichen
+ * HINWEIS:     Geschrieben wird nur bis BOOK_MAX - 700, damit die
+ *              letzte Zeile immer ganz in den Puffer passt; reicht der
+ *              Platz nicht, setzt AppendRoomLine() bookTextFull.
  ***********************************************************************/
 static void
-BuildBook(char *out)
+BuildBook(char *outputText)
 {
-    bk = out;
-    bkEnd = out + BOOK_MAX - 700;               /* laenger ist keine Zeile */
-    bkFull = FALSE;
-    *bk = 0;
+    bookTextEnd = outputText;
+    bookTextLimit = outputText + BOOK_MAX - 700;               /* laenger ist keine Zeile */
+    bookTextFull = FALSE;
+    *bookTextEnd = 0;
     WriteTitle();
     WriteShop();
     WriteCut();

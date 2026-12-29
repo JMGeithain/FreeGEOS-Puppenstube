@@ -2,6 +2,15 @@
  * Transparenz wie im FreeGEOS-Rechner: pro Bildzeile zuerst 9 Byte Maske,
  * danach 36 Byte der unveraenderten 4-Bit-Bilddaten.
  * Farbindex 7 (grauer Hintergrund) ist transparent.
+ *
+ * Diese Datei enthaelt nur Bilddaten, keinen Programmcode: ein
+ * 72 x 72 Punkte grosses Bild als GString in einem @visMoniker.
+ * 9 Byte Maske sind 72 Bildpunkte zu je 1 Bit, 36 Byte Bilddaten
+ * sind 72 Bildpunkte zu je 4 Bit, zusammen 45 Byte je Zeile und
+ * 72 Zeilen. GSEndString() am Ende beendet die Zeichenfolge und
+ * darf nicht fehlen oder verschoben werden, sonst zeichnet GEOS
+ * ueber das Logo hinaus weiter und das Info-Fenster bekommt beim
+ * erneuten Oeffnen Schraffur oder stuerzt ab.
  */
 @visMoniker MAboutLogo = {
     size = standard;

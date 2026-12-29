@@ -1,5 +1,17 @@
 /* Erzeugt von tools/make_icon.py - Programm-, Dokument- und
- * Werkzeugsymbole der Puppenstube (durchsichtig) */
+ * Werkzeugsymbole der Puppenstube (durchsichtig).
+ *
+ * Diese Datei enthaelt nur Bilddaten, keinen Programmcode. Jedes
+ * @visMoniker ist ein Symbol in einer Groesse: Programm und Dokument
+ * je gross (64 x 40), mittel (48 x 30), klein (32 x 20) und als
+ * Mini-Symbol (15 x 15), dazu die Werkzeugsymbole der Leiste
+ * (19 x 15). Die Zahlen sind die Bildpunkte als 4-Bit-Farbwerte mit
+ * Maske (BMT_MASK) fuer die durchsichtigen Stellen; GSEndString()
+ * beendet jede Zeichenfolge und darf nicht fehlen, sonst zeichnet
+ * GEOS ueber das Bild hinaus weiter.
+ *
+ * Von Hand aendern lohnt nicht: Bild in tools/make_icon.py aendern
+ * und diese Datei neu erzeugen lassen. */
 
 @visMoniker GLargeIconMoniker = {
     size = large;

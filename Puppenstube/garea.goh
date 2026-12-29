@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     garea.goh  -  Zimmer messen und beschriften,
  *                           Massstab umrechnen
  *
@@ -12,103 +12,122 @@
 #pragma code_seg("AreaCode")
 
 /* ---- Netz fuer die Flaechenberechnung ---- */
-#define MAXCUT      170         /* Schnittlinien je Richtung */
-#define FINE_CUTS   90          /* zusaetzliche Linien bei schraegen Waenden */
-#define CE_FREE     0
-#define CE_WALL     1
-#define CE_ROOM     2
+/* Die Netzgrenzen sind Kapazitaeten fester Felder beziehungsweise
+ * des feinen Netzes bei schraegen Waenden; eine Herleitung der
+ * Zahlen 170 und 90 ist im Code nicht dokumentiert. */
+#define CUT_LINE_MAX      170         /* Schnittlinien je Richtung */
+#define FINE_CUT_LINES   90          /* zusaetzliche Linien bei schraegen Waenden */
+#define CELL_FREE     0
+#define CELL_WALL     1
+#define CELL_ROOM     2
 
-#define RA_OK       0           /* Ergebnis von RoomArea */
-#define RA_WALL     1           /* Klick auf eine Wand */
-#define RA_OPEN     2           /* Raum nicht geschlossen */
+#define ROOM_AREA_OK       0           /* Ergebnis von FindRoomArea */
+#define ROOM_AREA_WALL     1           /* Klick auf eine Wand */
+#define ROOM_AREA_OPEN     2           /* Raum nicht geschlossen */
 
 typedef struct {
-    sdword w, h;                /* lichte Breite und Hoehe in mm */
-    WWFixedAsDWord x, top;      /* Mitte und Oberkante auf dem Blatt */
+    sdword widthMm, heightMm;                /* lichte Breite und Hoehe in mm */
+    WWFixedAsDWord centerX, topY;      /* Mitte und Oberkante auf dem Blatt */
 } RoomBox;
 
-static WWFixedAsDWord cutX[MAXCUT], cutY[MAXCUT];
-static word nCutX, nCutY;
+static WWFixedAsDWord cutLinesX[CUT_LINE_MAX], cutLinesY[CUT_LINE_MAX];
+static word cutLineCountX, cutLineCountY;
 
-/* Schnittlinie sortiert einfuegen; fast gleiche nur einmal */
+/* Schnittlinie newLine sortiert in cutLines einfuegen; lineCount
+ * zeigt auf die bisherige Anzahl und waechst mit. Fast gleiche
+ * Linien (Abstand unter 0x200, also 1/128 Punkt) werden nur einmal
+ * aufgenommen, damit keine haarfeinen Felder entstehen. Ist das
+ * Feld voll (CUT_LINE_MAX), wird die Linie still weggelassen. */
 static void _near
-AddCut(WWFixedAsDWord *c, word *n, WWFixedAsDWord v)
+AddCutLine(WWFixedAsDWord *cutLines, word *lineCount, WWFixedAsDWord newLine)
 {
-    word i, k;
+    word i, shiftIndex;
 
-    for (i = 0; i < *n && (sdword) c[i] < (sdword) v; i++) ;
-    if (i < *n && (sdword) (c[i] - v) < 0x200) return;
-    if (i > 0 && (sdword) (v - c[i - 1]) < 0x200) return;
-    if (*n >= MAXCUT) return;
-    for (k = *n; k > i; k--) c[k] = c[k - 1];
-    c[i] = v;
-    (*n)++;
+    for (i = 0; i < *lineCount && (sdword) cutLines[i] < (sdword) newLine; i++) ;
+    if (i < *lineCount && (sdword) (cutLines[i] - newLine) < 0x200) return;
+    if (i > 0 && (sdword) (newLine - cutLines[i - 1]) < 0x200) return;
+    if (*lineCount >= CUT_LINE_MAX) return;
+    for (shiftIndex = *lineCount; shiftIndex > i; shiftIndex--) cutLines[shiftIndex] = cutLines[shiftIndex - 1];
+    cutLines[i] = newLine;
+    (*lineCount)++;
 }
 
 static Boolean _near
-IsOrtho(Wall *w)
+/* Laeuft die Wand waagrecht oder senkrecht? 0x1000 ist 1/16 Punkt:
+ * so viel Abweichung zwischen Anfang und Ende gilt noch als gerade
+ * Achse. RUECKGABE: TRUE bei fast achsparalleler Wand. */
+IsOrthogonal(Wall *wall)
 {
-    return AbsW(w->a.x - w->b.x) < 0x1000 || AbsW(w->a.y - w->b.y) < 0x1000;
+    return AbsoluteFixed(wall->start.x - wall->end.x) < 0x1000 || AbsoluteFixed(wall->start.y - wall->end.y) < 0x1000;
 }
 
-/* liegt der Punkt in der Wand (samt Ueberstand der eckigen Enden)? */
+/* Liegt der Punkt (pointX, pointY, Blatt 16.16) in der Wand, samt
+ * Ueberstand der eckigen Enden? Erst ein grober Rechtecktest, dann
+ * Lage laengs der Wand (positionAlongWall, erlaubt minus bis plus
+ * halbe Dicke ueber die Enden hinaus) und Abstand quer dazu
+ * (hoechstens halbe Dicke). RUECKGABE: TRUE, wenn der Punkt trifft. */
 static Boolean _near
-InWall(Wall *w, WWFixedAsDWord x, WWFixedAsDWord y)
+PointInWall(Wall *wall, WWFixedAsDWord pointX, WWFixedAsDWord pointY)
 {
-    FPt d, n;
-    WWFixedAsDWord half = w->th / 2, t;
+    FixedPoint deltaPoint, normalPoint;
+    WWFixedAsDWord halfThickness = wall->thickness / 2, positionAlongWall;
 
     /* schneller Test mit dem umschliessenden Rechteck */
-    d.x = x - w->a.x;
-    d.y = y - w->a.y;
-    if (AbsW(d.x) > w->len + w->th || AbsW(d.y) > w->len + w->th) return FALSE;
-    t = Dot(&d, &w->u);
-    if ((sdword) t < -(sdword) half || (sdword) t > (sdword) (w->len + half)) return FALSE;
-    n.x = -(sdword) w->u.y;
-    n.y = w->u.x;
-    return AbsW(Dot(&d, &n)) <= half;
+    deltaPoint.x = pointX - wall->start.x;
+    deltaPoint.y = pointY - wall->start.y;
+    if (AbsoluteFixed(deltaPoint.x) > wall->length + wall->thickness || AbsoluteFixed(deltaPoint.y) > wall->length + wall->thickness) return FALSE;
+    positionAlongWall = DotProduct(&deltaPoint, &wall->direction);
+    if ((sdword) positionAlongWall < -(sdword) halfThickness || (sdword) positionAlongWall > (sdword) (wall->length + halfThickness)) return FALSE;
+    normalPoint.x = -(sdword) wall->direction.y;
+    normalPoint.y = wall->direction.x;
+    return AbsoluteFixed(DotProduct(&deltaPoint, &normalPoint)) <= halfThickness;
 }
 
 /***********************************************************************
- *              SelectOldLabels
+ *              SelectOldRoomLabels
  ***********************************************************************
  * ZWECK:       Raumbeschriftungen markieren, die im eben berechneten Raum
  *              stehen (oder inzwischen auf einer Wand, weil der Raum
  *              geteilt wurde). Das Werkzeug ersetzt sie dann.
- * PARAMETER:   cell  Netz aus RoomArea
- *              w     Felder je Zeile
+ * PARAMETER:   cellGrid    Netz aus FindRoomArea
+ *              cellsPerRow Felder je Zeile
+ * VORGEHEN:    Mitte jeder Raumbeschriftung in Netzspalte und -zeile
+ *              umrechnen; liegt das Feld im Raum oder auf einer Wand,
+ *              wird die Beschriftung markiert. Beschriftungen ausser-
+ *              halb des Netzes bleiben unberuehrt.
  ***********************************************************************/
 static void
-SelectOldLabels(byte *cell, word w)
+SelectOldRoomLabels(byte *cellGrid, word cellsPerRow)
 {
-    PointDWFixed c;
-    WWFixedAsDWord x, y, width;
-    word id, cx, cy;
-    byte v;
-    optr o;
+    PointDWFixed centerPoint;
+    WWFixedAsDWord labelCenterX, labelCenterY, lineWidthFixed;
+    word catalogId, cellX, cellY;
+    byte cellValue;
+    optr object;
 
-    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) {
-        if (GetMark(o, &id, &width) != MARK_ROOM) continue;
-        @call o::MSG_GO_GET_CENTER(&c);
-        x = ((dword) c.PDF_x.DWF_int << 16) | c.PDF_x.DWF_frac;
-        y = ((dword) c.PDF_y.DWF_int << 16) | c.PDF_y.DWF_frac;
-        for (cx = 0; cx < nCutX && (sdword) cutX[cx] <= (sdword) x; cx++) ;
-        for (cy = 0; cy < nCutY && (sdword) cutY[cy] <= (sdword) y; cy++) ;
-        if (cx == 0 || cy == 0 || cx == nCutX || cy == nCutY) continue;
-        v = cell[(cy - 1) * w + cx - 1];
-        if (v == CE_ROOM || v == CE_WALL)
-            @call o::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+    for (object = FirstChildObject(activeBody, FALSE); object; object = NextChildObject(object)) {
+        if (ReadObjectMark(object, &catalogId, &lineWidthFixed) != MARK_ROOM) continue;
+        @call object::MSG_GO_GET_CENTER(&centerPoint);
+        labelCenterX = ((dword) centerPoint.PDF_x.DWF_int << 16) | centerPoint.PDF_x.DWF_frac;
+        labelCenterY = ((dword) centerPoint.PDF_y.DWF_int << 16) | centerPoint.PDF_y.DWF_frac;
+        for (cellX = 0; cellX < cutLineCountX && (sdword) cutLinesX[cellX] <= (sdword) labelCenterX; cellX++) ;
+        for (cellY = 0; cellY < cutLineCountY && (sdword) cutLinesY[cellY] <= (sdword) labelCenterY; cellY++) ;
+        if (cellX == 0 || cellY == 0 || cellX == cutLineCountX || cellY == cutLineCountY) continue;
+        cellValue = cellGrid[(cellY - 1) * cellsPerRow + cellX - 1];
+        if (cellValue == CELL_ROOM || cellValue == CELL_WALL)
+            @call object::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
     }
 }
 
 /***********************************************************************
- *              RoomArea
+ *              FindRoomArea
  ***********************************************************************
  * ZWECK:       Das Zimmer ausmessen, in dem der Punkt p liegt.
- * PARAMETER:   p     Punkt auf dem Blatt
- *              box   bekommt Breite, Hoehe (mm), Mitte x und Oberkante
- *                    (Blatt) des umschliessenden Rechtecks
- * RUECKGABE:   RA_OK, RA_WALL oder RA_OPEN
+ * PARAMETER:   point    Punkt auf dem Blatt (16.16)
+ *              roomBox  bekommt Breite, Hoehe (mm), Mitte x und
+ *                       Oberkante (Blatt) des umschliessenden
+ *                       Rechtecks; nur bei ROOM_AREA_OK gefuellt
+ * RUECKGABE:   ROOM_AREA_OK, ROOM_AREA_WALL oder ROOM_AREA_OPEN
  * VORGEHEN:    1. Alle Wandkanten geben waagrechte und senkrechte
  *                 Schnittlinien; dazwischen entsteht ein Netz aus
  *                 Rechtecken, die ganz Wand oder ganz frei sind. Bei
@@ -123,105 +142,120 @@ SelectOldLabels(byte *cell, word w)
  *              Bei Erfolg sind alte Beschriftungen des Raums markiert.
  ***********************************************************************/
 static word
-RoomArea(FPt *p, RoomBox *box)
+FindRoomArea(FixedPoint *point, RoomBox *roomBox)
 {
-    word i, x, y, w, n, cx = 0, cy = 0, res = RA_OK;
-    Boolean slant = FALSE, more;
-    WWFixedAsDWord h, mx, my;
-    MemHandle mh;
-    byte *cell, *c;
-    word x0 = 0xffff, x1 = 0, y0 = 0xffff, y1 = 0;
+    word i, cellColumn, cellRow, cellsPerRow, cellRows, clickedCellColumn = 0, clickedCellRow = 0, resultCode = ROOM_AREA_OK;
+    Boolean hasSlantedWall = FALSE, changedInPass;
+    WWFixedAsDWord offsetFixed, scanX, scanY;
+    MemHandle memoryHandle;
+    byte *cellGrid, *cellPointer;
+    word firstRoomColumn = 0xffff, lastRoomColumn = 0, firstRoomRow = 0xffff, lastRoomRow = 0;
 
-    nCutX = nCutY = 0;
-    for (i = 0; i < nWalls; i++) {
-        h = walls[i].th / 2;
-        if (!IsOrtho(&walls[i])) slant = TRUE;
+    cutLineCountX = cutLineCountY = 0;
+    for (i = 0; i < wallCount; i++) {
+        offsetFixed = walls[i].thickness / 2;
+        if (!IsOrthogonal(&walls[i])) hasSlantedWall = TRUE;
         /* Schritt 1: Kanten samt Ueberstand; bei schraegen Waenden der Umriss */
-        AddCut(cutX, &nCutX, ((sdword) walls[i].a.x < (sdword) walls[i].b.x ? walls[i].a.x : walls[i].b.x) - h);
-        AddCut(cutX, &nCutX, ((sdword) walls[i].a.x > (sdword) walls[i].b.x ? walls[i].a.x : walls[i].b.x) + h);
-        AddCut(cutY, &nCutY, ((sdword) walls[i].a.y < (sdword) walls[i].b.y ? walls[i].a.y : walls[i].b.y) - h);
-        AddCut(cutY, &nCutY, ((sdword) walls[i].a.y > (sdword) walls[i].b.y ? walls[i].a.y : walls[i].b.y) + h);
+        AddCutLine(cutLinesX, &cutLineCountX, ((sdword) walls[i].start.x < (sdword) walls[i].end.x ? walls[i].start.x : walls[i].end.x) - offsetFixed);
+        AddCutLine(cutLinesX, &cutLineCountX, ((sdword) walls[i].start.x > (sdword) walls[i].end.x ? walls[i].start.x : walls[i].end.x) + offsetFixed);
+        AddCutLine(cutLinesY, &cutLineCountY, ((sdword) walls[i].start.y < (sdword) walls[i].end.y ? walls[i].start.y : walls[i].end.y) - offsetFixed);
+        AddCutLine(cutLinesY, &cutLineCountY, ((sdword) walls[i].start.y > (sdword) walls[i].end.y ? walls[i].start.y : walls[i].end.y) + offsetFixed);
     }
-    if (nCutX < 3 || nCutY < 3) return RA_OPEN;
+    if (cutLineCountX < 3 || cutLineCountY < 3) return ROOM_AREA_OPEN;
+    /* 0x20000 sind 2 Punkte: Dieser Streifen liegt sicher ausserhalb
+     * aller Waende, darum bedeutet Raum bis hierher: nicht
+     * geschlossen. Weniger als 3 Linien je Richtung kann kein
+     * Zimmer umschliessen und gilt ebenfalls als offen. */
     /* ein Streifen rundherum, an dem "offen" erkannt wird */
-    AddCut(cutX, &nCutX, cutX[0] - 0x20000);
-    AddCut(cutX, &nCutX, cutX[nCutX - 1] + 0x20000);
-    AddCut(cutY, &nCutY, cutY[0] - 0x20000);
-    AddCut(cutY, &nCutY, cutY[nCutY - 1] + 0x20000);
+    AddCutLine(cutLinesX, &cutLineCountX, cutLinesX[0] - 0x20000);
+    AddCutLine(cutLinesX, &cutLineCountX, cutLinesX[cutLineCountX - 1] + 0x20000);
+    AddCutLine(cutLinesY, &cutLineCountY, cutLinesY[0] - 0x20000);
+    AddCutLine(cutLinesY, &cutLineCountY, cutLinesY[cutLineCountY - 1] + 0x20000);
     /* Schritt 2: feines Netz nur bei schraegen Waenden */
-    if (slant) {
-        mx = cutX[0]; h = (cutX[nCutX - 1] - mx) / (FINE_CUTS + 1);
-        for (i = 1; i <= FINE_CUTS; i++) AddCut(cutX, &nCutX, mx + h * i);
-        my = cutY[0]; h = (cutY[nCutY - 1] - my) / (FINE_CUTS + 1);
-        for (i = 1; i <= FINE_CUTS; i++) AddCut(cutY, &nCutY, my + h * i);
+    if (hasSlantedWall) {
+        scanX = cutLinesX[0]; offsetFixed = (cutLinesX[cutLineCountX - 1] - scanX) / (FINE_CUT_LINES + 1);
+        for (i = 1; i <= FINE_CUT_LINES; i++) AddCutLine(cutLinesX, &cutLineCountX, scanX + offsetFixed * i);
+        scanY = cutLinesY[0]; offsetFixed = (cutLinesY[cutLineCountY - 1] - scanY) / (FINE_CUT_LINES + 1);
+        for (i = 1; i <= FINE_CUT_LINES; i++) AddCutLine(cutLinesY, &cutLineCountY, scanY + offsetFixed * i);
     }
-    if ((sdword) p->x <= (sdword) cutX[0] || (sdword) p->x >= (sdword) cutX[nCutX - 1] ||
-        (sdword) p->y <= (sdword) cutY[0] || (sdword) p->y >= (sdword) cutY[nCutY - 1])
-        return RA_OPEN;
+    if ((sdword) point->x <= (sdword) cutLinesX[0] || (sdword) point->x >= (sdword) cutLinesX[cutLineCountX - 1] ||
+        (sdword) point->y <= (sdword) cutLinesY[0] || (sdword) point->y >= (sdword) cutLinesY[cutLineCountY - 1])
+        return ROOM_AREA_OPEN;
 
-    w = nCutX - 1;                              /* Felder je Zeile */
-    n = nCutY - 1;                              /* Zeilen */
-    mh = MemAlloc(w * n, HF_SWAPABLE, HAF_LOCK | HAF_ZERO_INIT);
-    cell = MemDeref(mh);
+    /* Zwischen je zwei Schnittlinien liegt ein Feld, darum minus 1.
+     * Das Netz wird als ein Byte je Feld angefordert und mit Null
+     * (CELL_FREE) vorbelegt; freigegeben wird es am Ende in jedem
+     * Fall. offsetFixed und scanX/scanY dienen ab hier als
+     * Schrittweite beziehungsweise Pruefpunkt (Feldmitte). */
+    cellsPerRow = cutLineCountX - 1;                              /* Felder je Zeile */
+    cellRows = cutLineCountY - 1;                              /* Zeilen */
+    memoryHandle = MemAlloc(cellsPerRow * cellRows, HF_SWAPABLE, HAF_LOCK | HAF_ZERO_INIT);
+    cellGrid = MemDeref(memoryHandle);
 
     /* Schritt 3: Felder unter Waenden kennzeichnen (Pruefpunkt: Feldmitte) */
-    for (y = 0, c = cell; y < n; y++) {
-        my = (sdword) cutY[y] + (sdword) (cutY[y + 1] - cutY[y]) / 2;
-        for (x = 0; x < w; x++, c++) {
-            mx = (sdword) cutX[x] + (sdword) (cutX[x + 1] - cutX[x]) / 2;
-            for (i = 0; i < nWalls; i++)
-                if (InWall(&walls[i], mx, my)) { *c = CE_WALL; break; }
+    for (cellRow = 0, cellPointer = cellGrid; cellRow < cellRows; cellRow++) {
+        scanY = (sdword) cutLinesY[cellRow] + (sdword) (cutLinesY[cellRow + 1] - cutLinesY[cellRow]) / 2;
+        for (cellColumn = 0; cellColumn < cellsPerRow; cellColumn++, cellPointer++) {
+            scanX = (sdword) cutLinesX[cellColumn] + (sdword) (cutLinesX[cellColumn + 1] - cutLinesX[cellColumn]) / 2;
+            for (i = 0; i < wallCount; i++)
+                if (PointInWall(&walls[i], scanX, scanY)) { *cellPointer = CELL_WALL; break; }
         }
     }
     /* angeklicktes Feld suchen */
-    while ((sdword) cutX[cx + 1] < (sdword) p->x) cx++;
-    while ((sdword) cutY[cy + 1] < (sdword) p->y) cy++;
-    c = cell + cy * w + cx;
-    if (*c == CE_WALL) {
-        res = RA_WALL;
+    while ((sdword) cutLinesX[clickedCellColumn + 1] < (sdword) point->x) clickedCellColumn++;
+    while ((sdword) cutLinesY[clickedCellRow + 1] < (sdword) point->y) clickedCellRow++;
+    cellPointer = cellGrid + clickedCellRow * cellsPerRow + clickedCellColumn;
+    if (*cellPointer == CELL_WALL) {
+        resultCode = ROOM_AREA_WALL;
     } else {
+        /* Ausbreiten ohne Warteschlange: Jeder Durchlauf faerbt freie
+         * Felder mit Raum-Nachbarn links/oben (vorwaerts) und
+         * rechts/unten (rueckwaerts). changedInPass sagt, ob sich
+         * noch etwas geaendert hat; sonst ist der Raum vollstaendig
+         * erreicht. firstRoomColumn und Geschwister merken dabei das
+         * umschliessende Rechteck, 0xffff heisst noch keines gesehen. */
         /* ausbreiten: abwechselnd vorwaerts und rueckwaerts durch das
          * Netz, bis sich nichts mehr aendert */
-        *c = CE_ROOM;
+        *cellPointer = CELL_ROOM;
         do {
-            more = FALSE;
-            for (i = 0; i < w * n; i++) {
-                if (cell[i] != CE_FREE) continue;
-                x = i % w;
-                if ((x && cell[i - 1] == CE_ROOM) || (i >= w && cell[i - w] == CE_ROOM))
-                    cell[i] = CE_ROOM, more = TRUE;
+            changedInPass = FALSE;
+            for (i = 0; i < cellsPerRow * cellRows; i++) {
+                if (cellGrid[i] != CELL_FREE) continue;
+                cellColumn = i % cellsPerRow;
+                if ((cellColumn && cellGrid[i - 1] == CELL_ROOM) || (i >= cellsPerRow && cellGrid[i - cellsPerRow] == CELL_ROOM))
+                    cellGrid[i] = CELL_ROOM, changedInPass = TRUE;
             }
-            for (i = w * n; i-- > 0; ) {
-                if (cell[i] != CE_FREE) continue;
-                x = i % w;
-                if ((x + 1 < w && cell[i + 1] == CE_ROOM) ||
-                    (i + w < w * n && cell[i + w] == CE_ROOM))
-                    cell[i] = CE_ROOM, more = TRUE;
+            for (i = cellsPerRow * cellRows; i-- > 0; ) {
+                if (cellGrid[i] != CELL_FREE) continue;
+                cellColumn = i % cellsPerRow;
+                if ((cellColumn + 1 < cellsPerRow && cellGrid[i + 1] == CELL_ROOM) ||
+                    (i + cellsPerRow < cellsPerRow * cellRows && cellGrid[i + cellsPerRow] == CELL_ROOM))
+                    cellGrid[i] = CELL_ROOM, changedInPass = TRUE;
             }
-        } while (more);
+        } while (changedInPass);
 
         /* Schritt 4: umschliessendes Rechteck; ein Feld am Rand heisst,
          * dass das Zimmer irgendwo offen ist */
-        for (y = 0, c = cell; y < n; y++) {
-            for (x = 0; x < w; x++, c++) {
-                if (*c != CE_ROOM) continue;
-                if (x == 0 || y == 0 || x == w - 1 || y == n - 1) res = RA_OPEN;
-                if (x < x0) x0 = x;
-                if (x > x1) x1 = x;
-                if (y < y0) y0 = y;
-                if (y > y1) y1 = y;
+        for (cellRow = 0, cellPointer = cellGrid; cellRow < cellRows; cellRow++) {
+            for (cellColumn = 0; cellColumn < cellsPerRow; cellColumn++, cellPointer++) {
+                if (*cellPointer != CELL_ROOM) continue;
+                if (cellColumn == 0 || cellRow == 0 || cellColumn == cellsPerRow - 1 || cellRow == cellRows - 1) resultCode = ROOM_AREA_OPEN;
+                if (cellColumn < firstRoomColumn) firstRoomColumn = cellColumn;
+                if (cellColumn > lastRoomColumn) lastRoomColumn = cellColumn;
+                if (cellRow < firstRoomRow) firstRoomRow = cellRow;
+                if (cellRow > lastRoomRow) lastRoomRow = cellRow;
             }
         }
-        if (res == RA_OK) {
-            box->w = MmFromPt(cutX[x1 + 1] - cutX[x0]);
-            box->h = MmFromPt(cutY[y1 + 1] - cutY[y0]);
-            box->x = cutX[x0] + (cutX[x1 + 1] - cutX[x0]) / 2;
-            box->top = cutY[y0];
+        if (resultCode == ROOM_AREA_OK) {
+            roomBox->widthMm = MmFromPoints(cutLinesX[lastRoomColumn + 1] - cutLinesX[firstRoomColumn]);
+            roomBox->heightMm = MmFromPoints(cutLinesY[lastRoomRow + 1] - cutLinesY[firstRoomRow]);
+            roomBox->centerX = cutLinesX[firstRoomColumn] + (cutLinesX[lastRoomColumn + 1] - cutLinesX[firstRoomColumn]) / 2;
+            roomBox->topY = cutLinesY[firstRoomRow];
         }
     }
-    if (res == RA_OK) SelectOldLabels(cell, w);
-    MemFree(mh);
-    return res;
+    if (resultCode == ROOM_AREA_OK) SelectOldRoomLabels(cellGrid, cellsPerRow);
+    MemFree(memoryHandle);
+    return resultCode;
 }
 
 /***********************************************************************
@@ -230,71 +264,81 @@ RoomArea(FPt *p, RoomBox *box)
  * ZWECK:       Zimmername und lichte Masse oben ins Zimmer schreiben. Der
  *              Text ist ein normales Textobjekt und kann mit dem Text-
  *              Werkzeug geaendert werden; das Bastelheft liest ihn wieder.
- * PARAMETER:   x     Mitte des Zimmers auf dem Blatt
- *              top   Unterkante der Decke auf dem Blatt
- *              w, h  lichte Breite und Hoehe in mm
+ * PARAMETER:   centerX       Mitte des Zimmers auf dem Blatt
+ *              ceilingBottomY Unterkante der Decke auf dem Blatt
+ *              clearWidthMm, clearHeightMm  lichte Masse in mm
+ * HINWEIS:     Rahmenbreite 96, Hoehen 20/11, Abstand 12/7 und
+ *              Schriftgroesse 8 sind Layoutwerte in Punkten; ihre
+ *              Herkunft ist im Code nicht dokumentiert. Mit Namen
+ *              steht der Text zweizeilig und braucht mehr Hoehe.
  ***********************************************************************/
 static void
-AddRoomLabel(WWFixedAsDWord x, WWFixedAsDWord top, sdword w, sdword h)
+AddRoomLabel(WWFixedAsDWord centerX, WWFixedAsDWord ceilingBottomY, sdword clearWidthMm, sdword clearHeightMm)
 {
-    char buf[60], *p = buf;
-    FPt  c;
+    char textBuffer[60], *textEnd = textBuffer;
+    FixedPoint  center;
 
-    if (roomName) {
-        p = PutField(p, @StrRooms, roomName);
-        *p++ = '\r';
+    if (roomNameIndex) {
+        textEnd = AppendListField(textEnd, @StrRooms, roomNameIndex);
+        *textEnd++ = '\r';
     }
-    p = PutCm(p, w);
-    p = PutS(p, " x ");
-    p = PutCm(p, h);
-    p = PutS(p, " cm");
-    c.x = x;
-    c.y = top + MakeWWFixed(roomName ? 12 : 7);
-    AddText(&c, 96, roomName ? 20 : 11, buf, 8, FALSE, 0, MARK_ROOM);
+    textEnd = AppendCentimeters(textEnd, clearWidthMm);
+    textEnd = AppendText(textEnd, " x ");
+    textEnd = AppendCentimeters(textEnd, clearHeightMm);
+    textEnd = AppendText(textEnd, " cm");
+    center.x = centerX;
+    center.y = ceilingBottomY + MakeWWFixed(roomNameIndex ? 12 : 7);
+    AddTextShape(&center, 96, roomNameIndex ? 20 : 11, textBuffer, 8, FALSE, 0, MARK_ROOM);
 }
 
 /***********************************************************************
- *              RescaleAll
+ *              RescaleWholePlan
  ***********************************************************************
  * ZWECK:       Die vorhandene Zeichnung auf einen neuen Massstab
  *              bringen: 1:100 -> 1:50 macht alles auf dem Blatt doppelt
  *              so gross.
- * PARAMETER:   from, to  alter und neuer Massstab
- * VORGEHEN:    Mitte jedes Objekts und seine Groesse mal from/to. Waende
+ * PARAMETER:   oldScale, newScale  alter und neuer Massstab (Nenner)
+ * VORGEHEN:    Mitte jedes Objekts und seine Groesse mal
+ *              oldScale/newScale. Waende
  *              bekommen die neue Dicke; Texte behalten ihre Schrift und
  *              werden nur verschoben.
  ***********************************************************************/
 static void
-RescaleAll(word from, word to)
+RescaleWholePlan(word oldScale, word newScale)
 {
-    GrObjAnchoredScaleData sd;
-    PointDWFixed c;
-    WWFixedAsDWord f = GrUDivWWFixed(MakeWWFixed(from), MakeWWFixed(to)), v, width;
-    WWFixed nw;
-    word id;
-    optr o;
+    GrObjAnchoredScaleData scaleData;
+    PointDWFixed centerPoint;
+    WWFixedAsDWord scaleFactor = GrUDivWWFixed(MakeWWFixed(oldScale), MakeWWFixed(newScale)), scaledCoordinate, lineWidthFixed;
+    WWFixed newLineWidth;
+    word catalogId;
+    optr object;
 
-    Deselect();
+    DeselectAllShapes();
+    /* Der ganze Umbau ist kein eigener Rueckgaengig-Schritt, darum
+     * IGNORE vor und ACCEPT nach der Schleife. scaleFactor ist
+     * oldScale/newScale als 16.16-Zahl; scaledCoordinate haelt je
+     * Koordinate den neuen Wert, bevor Ganzzahl und Bruchteil
+     * getrennt zurueckgeschrieben werden. */
     @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(FALSE);
-    WW(sd.GOASD_scale.GOSD_xScale) = f;
-    WW(sd.GOASD_scale.GOSD_yScale) = f;
-    sd.GOASD_scaleAnchor = HANDLE_CENTER;
-    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) {
-        @call o::MSG_GO_GET_CENTER(&c);
-        v = GrMulWWFixed(((dword) c.PDF_x.DWF_int << 16) | c.PDF_x.DWF_frac, f);
-        c.PDF_x.DWF_int = (sword) IntegerOf(v);
-        c.PDF_x.DWF_frac = FractionOf(v);
-        v = GrMulWWFixed(((dword) c.PDF_y.DWF_int << 16) | c.PDF_y.DWF_frac, f);
-        c.PDF_y.DWF_int = (sword) IntegerOf(v);
-        c.PDF_y.DWF_frac = FractionOf(v);
-        if (!IsClass(o, (ClassStruct *) &TextGuardianClass)) {
-            if (GetMark(o, &id, &width) == MARK_WALL) {
-                WW(nw) = GrMulWWFixed(width, f);
-                @call o::MSG_GO_SET_LINE_WIDTH(nw);
+    FixedAsDWord(scaleData.GOASD_scale.GOSD_xScale) = scaleFactor;
+    FixedAsDWord(scaleData.GOASD_scale.GOSD_yScale) = scaleFactor;
+    scaleData.GOASD_scaleAnchor = HANDLE_CENTER;
+    for (object = FirstChildObject(activeBody, FALSE); object; object = NextChildObject(object)) {
+        @call object::MSG_GO_GET_CENTER(&centerPoint);
+        scaledCoordinate = GrMulWWFixed(((dword) centerPoint.PDF_x.DWF_int << 16) | centerPoint.PDF_x.DWF_frac, scaleFactor);
+        centerPoint.PDF_x.DWF_int = (sword) IntegerOf(scaledCoordinate);
+        centerPoint.PDF_x.DWF_frac = FractionOf(scaledCoordinate);
+        scaledCoordinate = GrMulWWFixed(((dword) centerPoint.PDF_y.DWF_int << 16) | centerPoint.PDF_y.DWF_frac, scaleFactor);
+        centerPoint.PDF_y.DWF_int = (sword) IntegerOf(scaledCoordinate);
+        centerPoint.PDF_y.DWF_frac = FractionOf(scaledCoordinate);
+        if (!ObjectIsClass(object, (ClassStruct *) &TextGuardianClass)) {
+            if (ReadObjectMark(object, &catalogId, &lineWidthFixed) == MARK_WALL) {
+                FixedAsDWord(newLineWidth) = GrMulWWFixed(lineWidthFixed, scaleFactor);
+                @call object::MSG_GO_SET_LINE_WIDTH(newLineWidth);
             }
-            @call o::MSG_GO_SCALE(&sd);
+            @call object::MSG_GO_SCALE(&scaleData);
         }
-        @call o::MSG_GO_MOVE_CENTER_ABS(&c);
+        @call object::MSG_GO_MOVE_CENTER_ABS(&centerPoint);
     }
     @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
 }

@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gplatte.goh  -  Bretter auf Platten aus dem Baumarkt
  *                             verteilen (Zuschnittplan)
  *
@@ -16,125 +16,156 @@
  *
  ***********************************************************************/
 
-#define MAXPLACE    110         /* Teile auf allen Platten */
-#define MAXPLATE    24
-#define MAXSTRIP    60
-#define KERF        4           /* Schnittfuge in mm */
-#define PART_BACK   0xff        /* die Rueckwand */
-#define NO_PLATE    0xff        /* zu gross fuer die Platte */
+#define PLACED_MAX    110         /* Teile auf allen Platten */
+#define PLATE_MAX    24           /* hoechstens so viele Platten */
+#define STRIP_MAX    60           /* hoechstens so viele Streifen */
+#define SAW_KERF_MM        4           /* Schnittfuge in mm */
+#define PART_BACK_WALL   0xff        /* die Rueckwand */
+#define NO_PLATE_INDEX    0xff        /* zu gross fuer die Platte */
 
 typedef struct {
-    byte part;                  /* Nummer in parts[] oder PART_BACK */
-    byte plate;                 /* Nummer der Platte oder NO_PLATE */
-    word x, y, w, h;            /* Lage in mm */
-    word th;
-} Placed;
+    byte partIndex;                  /* Nummer in parts[] oder PART_BACK_WALL */
+    byte plateIndex;                 /* Nummer der Platte oder NO_PLATE_INDEX */
+    word leftMm, topMm, widthMm, heightMm;            /* Lage in mm */
+    word thickness;
+} PlacedPart;
 
+/* Ein Streifen auf einer Platte: Er liegt ab topMm, ist heightMm hoch
+ * (so hoch wie das erste Teil darin) und bis usedWidthMm belegt. Alle
+ * Teile eines Streifens lassen sich mit durchgehenden Schnitten
+ * abtrennen. */
 typedef struct {
-    byte plate;
-    word y, h, x;               /* Streifen: Lage, Breite, belegt bis x */
-} Strip;
+    byte plateIndex;
+    word topMm, heightMm, usedWidthMm;               /* Streifen: Lage, Hoehe, belegt bis x */
+} PlateStrip;
 
-static Placed placed[MAXPLACE];
-static word   nPlaced;
-static word   plateTh[MAXPLATE];        /* Dicke jeder Platte */
-static word   plateUsed[MAXPLATE];      /* belegt bis y */
-static word   nPlates;
-static word   nTooBig;                  /* Teile, die auf keine Platte passen */
-static word   nBack;                    /* Streifen der Rueckwand */
-static sdword backW;                    /* Breite eines Streifens in mm */
+static PlacedPart placedParts[PLACED_MAX];
+static word   placedCount;
+static word   plateThicknessMm[PLATE_MAX];        /* Dicke jeder Platte */
+static word   plateUsedHeightMm[PLATE_MAX];      /* belegt bis y */
+static word   plateCount;
+static word   tooBigCount;                  /* Teile, die auf keine Platte passen */
+static word   backStripCount;                    /* Streifen der Rueckwand */
+static sdword backStripWidthMm;                    /* Breite eines Streifens in mm */
 
 #pragma code_seg("PlateCode")
 
-/* ein Teil vormerken; w liegt laengs der Platte */
+/* ein Teil vormerken; alongPlateMm liegt laengs der Plattenbreite,
+ * acrossPlateMm quer dazu (spaeter widthMm und heightMm des Teils).
+ * partIndex ist die Nummer in parts[] oder PART_BACK_WALL,
+ * thicknessMm die Holzdicke. Lage und Platte setzt erst PackPlates(). */
 static void
-AddPlaced(byte part, sdword w, sdword h, word th)
+AddPlacedPart(byte partIndex, sdword alongPlateMm, sdword acrossPlateMm, word thicknessMm)
 {
-    Placed *p;
-    sdword t;
+    PlacedPart *placedPart;
+    sdword swapMm;
 
-    if (nPlaced >= MAXPLACE) return;
-    /* zu lang oder zu breit? Dann hochkant versuchen */
-    if (w > plateW || h > plateH) { t = w; w = h; h = t; }
-    p = &placed[nPlaced++];
-    p->part = part;
-    p->plate = (w > plateW || h > plateH) ? NO_PLATE : 0;
-    p->w = (word) w;
-    p->h = (word) h;
-    p->x = p->y = 0;
-    p->th = th;
-    if (p->plate == NO_PLATE) nTooBig++;
+    if (placedCount >= PLACED_MAX) return;    /* Liste voll: Teil faellt weg */
+    /* zu lang oder zu breit? Dann hochkant versuchen, also Laengs- und
+     * Quermass tauschen */
+    if (alongPlateMm > plateWidthMm || acrossPlateMm > plateHeightMm) { swapMm = alongPlateMm; alongPlateMm = acrossPlateMm; acrossPlateMm = swapMm; }
+    placedPart = &placedParts[placedCount++];
+    placedPart->partIndex = partIndex;
+    /* Passt es auch gedreht nicht auf die Platte, wird es als zu gross
+     * markiert und gezaehlt; sonst ist 0 nur ein Platzhalter. */
+    placedPart->plateIndex = (alongPlateMm > plateWidthMm || acrossPlateMm > plateHeightMm) ? NO_PLATE_INDEX : 0;
+    placedPart->widthMm = (word) alongPlateMm;
+    placedPart->heightMm = (word) acrossPlateMm;
+    placedPart->leftMm = placedPart->topMm = 0;
+    placedPart->thickness = thicknessMm;
+    if (placedPart->plateIndex == NO_PLATE_INDEX) tooBigCount++;
 }
 
 /***********************************************************************
  *              PackPlates
  ***********************************************************************
- * ZWECK:       placed[] und nPlates nach parts[] neu berechnen. Setzt
- *              Analyse() voraus.
+ * ZWECK:       placedParts[] und plateCount nach parts[] neu berechnen. Setzt
+ *              AnalysePlan() voraus.
  ***********************************************************************/
 static void
 PackPlates(void)
 {
-    static Strip strip[MAXSTRIP];
-    static byte  done[MAXPLACE];
-    word   i, j, k, ns = 0, best;
-    Placed *p;
-    Strip  *s;
+    static PlateStrip plateStrips[STRIP_MAX];
+    static byte  done[PLACED_MAX];
+    word   i, j, copyIndex, backStripIndex, placedStep, stripCount = 0, bestIndex;
+    PlacedPart *placedPart;
+    PlateStrip  *currentStrip;
 
-    nPlaced = nPlates = nTooBig = 0;
-    for (i = 0; i < nParts; i++)
-        for (k = 0; k < parts[i].n; k++)
-            AddPlaced((byte) i, parts[i].len, depthMm, parts[i].th);
+    /* Erst alle Teile vormerken: jedes Brett so oft, wie es vorkommt,
+     * mit seiner Laenge und der Haustiefe als Quermass. */
+    placedCount = plateCount = tooBigCount = 0;
+    for (i = 0; i < partCount; i++)
+        for (copyIndex = 0; copyIndex < parts[i].count; copyIndex++)
+            AddPlacedPart((byte) i, parts[i].length, houseDepthMm, parts[i].thickness);
     /* Rueckwand: passt sie nicht auf eine Platte, wird sie in bis zu sechs
      * senkrechte Streifen geteilt */
-    for (nBack = 1; ; nBack++) {
-        backW = (hX1 - hX0 + nBack - 1) / nBack;
-        if ((backW <= plateW && hY1 - hY0 <= plateH) ||
-            (backW <= plateH && hY1 - hY0 <= plateW) || nBack == 6) break;
+    for (backStripCount = 1; ; backStripCount++) {
+        /* Breite eines Streifens, aufgerundet: (Breite + Anzahl - 1) /
+         * Anzahl. Geprueft wird laengs und quer zur Platte; bei sechs
+         * Streifen ist Schluss, auch wenn es dann noch zu gross ist
+         * (AddPlacedPart() zaehlt es als zu gross). */
+        backStripWidthMm = (houseMaxXMm - houseMinXMm + backStripCount - 1) / backStripCount;
+        if ((backStripWidthMm <= plateWidthMm && houseMaxYMm - houseMinYMm <= plateHeightMm) ||
+            (backStripWidthMm <= plateHeightMm && houseMaxYMm - houseMinYMm <= plateWidthMm) || backStripCount == 6) break;
     }
-    for (k = 0; k < nBack; k++) AddPlaced(PART_BACK, backW, hY1 - hY0, backMm);
+    for (backStripIndex = 0; backStripIndex < backStripCount; backStripIndex++) AddPlacedPart(PART_BACK_WALL, backStripWidthMm, houseMaxYMm - houseMinYMm, backWallThicknessMm);
+    /* Jetzt verteilen, ein Teil nach dem anderen; done[] merkt sich,
+     * welche schon an der Reihe waren. */
     memset(done, 0, sizeof(done));
-    for (k = 0; k < nPlaced; k++) {
+    for (placedStep = 0; placedStep < placedCount; placedStep++) {
         /* naechstes: breitestes, bei Gleichstand laengstes */
-        best = MAXPLACE;
-        for (i = 0; i < nPlaced; i++) {
+        bestIndex = PLACED_MAX;
+        for (i = 0; i < placedCount; i++) {
             if (done[i]) continue;
-            if (best == MAXPLACE || placed[i].h > placed[best].h ||
-                (placed[i].h == placed[best].h && placed[i].w > placed[best].w)) best = i;
+            if (bestIndex == PLACED_MAX || placedParts[i].heightMm > placedParts[bestIndex].heightMm ||
+                (placedParts[i].heightMm == placedParts[bestIndex].heightMm && placedParts[i].widthMm > placedParts[bestIndex].widthMm)) bestIndex = i;
         }
-        done[best] = 1;
-        p = &placed[best];
-        if (p->plate == NO_PLATE) continue;
-        /* in einen vorhandenen Streifen */
-        for (j = 0; j < ns; j++) {
-            s = &strip[j];
-            if (plateTh[s->plate] == p->th && p->h <= s->h && s->x + p->w <= plateW) break;
+        done[bestIndex] = 1;
+        placedPart = &placedParts[bestIndex];
+        if (placedPart->plateIndex == NO_PLATE_INDEX) continue;  /* zu gross: kein Platz */
+        /* In einen vorhandenen Streifen legen, wenn Dicke gleich ist,
+         * das Teil nicht hoeher als der Streifen ist und es der Breite
+         * nach noch hineinpasst. j == stripCount heisst: keiner passt. */
+        for (j = 0; j < stripCount; j++) {
+            currentStrip = &plateStrips[j];
+            if (plateThicknessMm[currentStrip->plateIndex] == placedPart->thickness && placedPart->heightMm <= currentStrip->heightMm && currentStrip->usedWidthMm + placedPart->widthMm <= plateWidthMm) break;
         }
-        if (j == ns) {
-            /* neuer Streifen auf einer vorhandenen oder neuen Platte */
-            for (i = 0; i < nPlates; i++)
-                if (plateTh[i] == p->th && plateUsed[i] + p->h <= plateH) break;
-            if (ns == MAXSTRIP || (i == nPlates && nPlates == MAXPLATE)) {
-                p->plate = NO_PLATE;
-                nTooBig++;
+        if (j == stripCount) {
+            /* Neuer Streifen: erst eine vorhandene Platte gleicher Dicke
+             * mit genug freier Hoehe suchen; i == plateCount heisst,
+             * es muss eine neue Platte her. */
+            for (i = 0; i < plateCount; i++)
+                if (plateThicknessMm[i] == placedPart->thickness && plateUsedHeightMm[i] + placedPart->heightMm <= plateHeightMm) break;
+            /* Kein Streifen oder keine Platte mehr frei: Das Teil gilt
+             * als zu gross und fehlt im Plan. */
+            if (stripCount == STRIP_MAX || (i == plateCount && plateCount == PLATE_MAX)) {
+                placedPart->plateIndex = NO_PLATE_INDEX;
+                tooBigCount++;
                 continue;
             }
-            if (i == nPlates) {
-                plateTh[i] = p->th;
-                plateUsed[i] = 0;
-                nPlates++;
+            if (i == plateCount) {
+                /* neue Platte mit der Dicke dieses Teils beginnen */
+                plateThicknessMm[i] = placedPart->thickness;
+                plateUsedHeightMm[i] = 0;
+                plateCount++;
             }
-            s = &strip[ns++];
-            s->plate = (byte) i;
-            s->y = plateUsed[i];
-            s->h = p->h;
-            s->x = 0;
-            plateUsed[i] += p->h + KERF;
+            /* Streifen anlegen: so hoch wie dieses (breiteste noch
+             * offene) Teil; darunter kommt die Schnittfuge dazu. */
+            currentStrip = &plateStrips[stripCount++];
+            currentStrip->plateIndex = (byte) i;
+            currentStrip->topMm = plateUsedHeightMm[i];
+            currentStrip->heightMm = placedPart->heightMm;
+            currentStrip->usedWidthMm = 0;
+            plateUsedHeightMm[i] += placedPart->heightMm + SAW_KERF_MM;
         }
-        p->plate = s->plate;
-        p->x = s->x;
-        p->y = s->y;
-        s->x += p->w + KERF;
+        /* Teil an das bisherige Ende des Streifens setzen und das Ende
+         * um Teilbreite plus Schnittfuge weiterschieben. Die Fuge wird
+         * auch hinter dem letzten Teil mitgezaehlt; das verschenkt
+         * hoechstens 4 mm am Plattenrand. */
+        placedPart->plateIndex = currentStrip->plateIndex;
+        placedPart->leftMm = currentStrip->usedWidthMm;
+        placedPart->topMm = currentStrip->topMm;
+        currentStrip->usedWidthMm += placedPart->widthMm + SAW_KERF_MM;
     }
 }
 

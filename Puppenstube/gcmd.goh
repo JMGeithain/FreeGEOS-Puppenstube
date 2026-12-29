@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gcmd.goh  -  Befehle aus Menue und Leiste "Puppenstube" und
  *                          aus den Dialogen (Prozess-Thread)
  *
@@ -9,11 +9,23 @@
  *
  ***********************************************************************/
 
+/* Implizite Namen in den Methoden unten (selection, numSelections,
+ * selectedBooleans, value, item, list) kommen aus den Nachrichten-
+ * definitionen in puppen.goc bzw. der Oberklasse: selection ist
+ * die Auswahl-Nummer des angeklickten Eintrags, value der Wert
+ * eines Eingabefelds. Sie lassen sich hier nicht umbenennen. */
 #pragma code_seg("CmdCode")
 
-/* Vorschau im Auswahlfenster neu zeichnen (GPrevClass in gsym.goh) */
+/***********************************************************************
+ *              RefreshSymbolPreview
+ ***********************************************************************
+ * ZWECK:       Vorschau im Auswahlfenster "Moebel und mehr" neu
+ *              zeichnen lassen (GPrevClass in gsym.goh).
+ * WIRKUNG:     Nur eine Nachricht zum Neuzeichnen; gezeichnet wird
+ *              mit dem gerade gewaehlten Stueck und seiner Groesse.
+ ***********************************************************************/
 static void
-ShowSymbol(void)
+RefreshSymbolPreview(void)
 {
     @send GPYPreview::MSG_VIS_INVALIDATE();
 }
@@ -29,70 +41,124 @@ ShowSymbol(void)
  * Masse, Vorgaben) steht in den Variablen der Hauptdatei, nicht in
  * den Objekten der Oberflaeche - darum muss der Prozess beide Seiten
  * gleichstellen, wenn sich etwas aendert (MSG_GP_SYNC_UI).
- * Fast jede Methode prueft zuerst gBody: Ohne offenes Blatt gibt es
+ * Fast jede Methode prueft zuerst activeBody: Ohne offenes Blatt gibt es
  * nichts zu tun, auch wenn ein Knopf noch bedienbar war. */
-/* Stueck waehlen: uebliche Groesse uebernehmen, Werkzeug einschalten */
+/***********************************************************************
+ *              SelectSymbol
+ ***********************************************************************
+ * ZWECK:       Ein Stueck aus dem Katalog als gewaehlt merken.
+ * PARAMETER:   catalogId     Nummer in catalogPieces[] (gsym.goh)
+ *              activateTool  TRUE: gleich das Moebel-Werkzeug
+ *                            einschalten (nur mit offenem Blatt)
+ * ZUSTAND:     chosenSymbolId, chosenWidthMm und chosenHeightMm
+ *              bekommen die uebliche Groesse des Stuecks; die
+ *              Felder im Fenster und die Vorschau zeigen sie.
+ *              Die Tiefe wird hier nicht gebraucht und nur
+ *              entgegengenommen, weil CatalogPieceSize sie liefert.
+ ***********************************************************************/
 static void
-SelectSymbol(word id, Boolean tool)
+SelectSymbol(word catalogId, Boolean activateTool)
 {
-    word d;
+    word depthMm;
 
-    symId = id;
-    SymSize(id, &symW, &symH, &d);
-    @call GPYWidth::MSG_GEN_VALUE_SET_INTEGER_VALUE(symW, FALSE);
-    @call GPYHeight::MSG_GEN_VALUE_SET_INTEGER_VALUE(symH, FALSE);
-    ShowSymbol();
-    if (tool && gBody) SetTool(T_SYMBOL);
+    chosenSymbolId = catalogId;
+    CatalogPieceSize(catalogId, &chosenWidthMm, &chosenHeightMm, &depthMm);
+    /* FALSE: die Felder melden die Aenderung nicht zurueck */
+    @call GPYWidth::MSG_GEN_VALUE_SET_INTEGER_VALUE(chosenWidthMm, FALSE);
+    @call GPYHeight::MSG_GEN_VALUE_SET_INTEGER_VALUE(chosenHeightMm, FALSE);
+    RefreshSymbolPreview();
+    if (activateTool && activeBody) SetCurrentTool(TOOL_SYMBOL);
 }
 
-/* Fenster zeigen und gleich das Moebel-Werkzeug nehmen */
+/***********************************************************************
+ *              MSG_GP_OPEN_SYM
+ ***********************************************************************
+ * ZWECK:       Knopf "Moebel..." in der Leiste: Fenster zeigen und
+ *              gleich das Moebel-Werkzeug nehmen, damit der
+ *              naechste Klick ins Blatt das Stueck einsetzt.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_OPEN_SYM
 {
     @call GPSymDialog::MSG_GEN_INTERACTION_INITIATE();
-    if (gBody) SetTool(T_SYMBOL);
+    if (activeBody) SetCurrentTool(TOOL_SYMBOL);
 }
 
-/* andere Gruppe (Wohnen, Kueche ...): Liste neu fuellen */
+/***********************************************************************
+ *              MSG_GP_SET_CATEGORY
+ ***********************************************************************
+ * ZWECK:       Andere Gruppe (Wohnen, Kueche ...) gewaehlt: Liste
+ *              neu fuellen und ihr erstes Stueck waehlen.
+ * EINGABE:     selection ist die Gruppennummer (GII_identifier).
+ * WIRKUNG:     Die dynamische Liste kennt nur die Zeilenzahl; die
+ *              Namen holt sie sich ueber MSG_GP_SYM_QUERY.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_CATEGORY
 {
-    word n, first;
+    word pieceCount, firstPieceId;
 
-    symCat = selection;
-    first = CatStart(symCat, &n);
-    @call GPYList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(n);
+    chosenCategory = selection;
+    firstPieceId = CategoryStart(chosenCategory, &pieceCount);
+    @call GPYList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(pieceCount);
     @call GPYList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0, FALSE);
-    SelectSymbol(first, TRUE);
+    SelectSymbol(firstPieceId, TRUE);
 }
 
-/* die Liste fragt nach dem Namen einer Zeile */
+/***********************************************************************
+ *              MSG_GP_SYM_QUERY
+ ***********************************************************************
+ * ZWECK:       Die dynamische Liste fragt nach dem Namen einer
+ *              Zeile.
+ * EINGABE:     list ist die Liste, item die Zeilennummer darin
+ *              (beide aus der Klassendefinition in puppen.goc).
+ * WIRKUNG:     Der Name ist der Eintrag Nummer (Gruppenanfang +
+ *              Zeile) in der Namensliste StrSyms; er wird in die
+ *              Zeile geschrieben. Der Puffer mit 40 Zeichen ist ein
+ *              Erfahrungswert fuer die laengsten Namen; seine
+ *              Herkunft ist im Code nicht belegt.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SYM_QUERY
 {
-    word n;
-    char buf[40];
+    word pieceCount;
+    char nameBuffer[40];
 
-    PutField(buf, @StrSyms, CatStart(symCat, &n) + item);
-    @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, buf);
+    AppendListField(nameBuffer, @StrSyms, CategoryStart(chosenCategory, &pieceCount) + item);
+    @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, nameBuffer);
 }
 
-/* Stueck in der Liste angeklickt */
+/***********************************************************************
+ *              MSG_GP_SET_SYMBOL
+ ***********************************************************************
+ * ZWECK:       Stueck in der Liste angeklickt.
+ * EINGABE:     selection ist die Zeilennummer in der Gruppe.
+ * WIRKUNG:     Nur eine Zeile innerhalb der Gruppe zaehlt; eine
+ *              Auswahl dahinter (etwa beim Gruppenwechsel) wird
+ *              uebergangen.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_SYMBOL
 {
-    word n, first = CatStart(symCat, &n);
+    word pieceCount, firstPieceId = CategoryStart(chosenCategory, &pieceCount);
 
-    if (selection < n) SelectSymbol(first + selection, TRUE);
+    if (selection < pieceCount) SelectSymbol(firstPieceId + selection, TRUE);
 }
 
-/* Breite und Hoehe (mm am Modell) aus dem Fenster */
+/***********************************************************************
+ *              MSG_GP_SET_SYM_W / MSG_GP_SET_SYM_H
+ ***********************************************************************
+ * ZWECK:       Breite bzw. Hoehe (mm am Modell) im Fenster von Hand
+ *              geaendert: merken und die Vorschau nachziehen.
+ * EINGABE:     value ist der Feldwert als Festkommazahl;
+ *              IntegerOf nimmt den ganzzahligen Teil.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_SYM_W
 {
-    symW = IntegerOf(value);
-    ShowSymbol();
+    chosenWidthMm = IntegerOf(value);
+    RefreshSymbolPreview();
 }
 
 @method GProcessClass, MSG_GP_SET_SYM_H
 {
-    symH = IntegerOf(value);
-    ShowSymbol();
+    chosenHeightMm = IntegerOf(value);
+    RefreshSymbolPreview();
 }
 
 /***********************************************************************
@@ -111,47 +177,80 @@ SelectSymbol(word id, Boolean tool)
  * und Leiste schicken dieselben Nachrichten, darum gibt es nur diese
  * eine Stelle dafuer. Die Lampe dagegen schaltet gleich ihr Werkzeug
  * ein, weil man sie nach dem Waehlen sofort einsetzen will. */
+/***********************************************************************
+ *              MSG_GP_SET_TOOL und die Vorgaben darunter
+ ***********************************************************************
+ * ZWECK:       Werkzeug aus Menue oder Leiste gewaehlt. Nochmal
+ *              geklickt heisst abwaehlen (numSelections = 0), dann
+ *              gilt wieder das GeoDraw-Werkzeug (TOOL_NONE).
+ * EINGABE:     selection ist die Werkzeugnummer TOOL_... bzw. bei
+ *              den Vorgaben gleich der Wert selbst.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_TOOL
 {
-    SetTool((numSelections == 0) ? T_NONE : selection);
+    SetCurrentTool((numSelections == 0) ? TOOL_NONE : selection);
 }
 
-@method GProcessClass, MSG_GP_SET_WALL       { wallMm = selection; }
-@method GProcessClass, MSG_GP_SET_DOOR_KIND  { doorKind = selection; }
-@method GProcessClass, MSG_GP_SET_DOOR_WIDTH { doorCm = selection; }
-@method GProcessClass, MSG_GP_SET_WIN_SIZE   { winSize = selection; }
-@method GProcessClass, MSG_GP_SET_NAME       { roomName = selection; }
-@method GProcessClass, MSG_GP_SET_SNAP       { snapMm = selection; }
-@method GProcessClass, MSG_GP_SET_OPTS       { opts = selectedBooleans; }  /* OP_... */
+/* Die sieben Zeilen danach merken nur je eine Vorgabe; benutzt
+ * wird sie beim naechsten Zug (gtool.goh). */
+@method GProcessClass, MSG_GP_SET_WALL       { wallThicknessMm = selection; }
+@method GProcessClass, MSG_GP_SET_DOOR_KIND  { chosenDoorKind = selection; }
+@method GProcessClass, MSG_GP_SET_DOOR_WIDTH { chosenDoorWidthCm = selection; }
+@method GProcessClass, MSG_GP_SET_WIN_SIZE   { chosenWindowSizeIndex = selection; }
+@method GProcessClass, MSG_GP_SET_NAME       { roomNameIndex = selection; }
+@method GProcessClass, MSG_GP_SET_SNAP       { snapGridMm = selection; }
+@method GProcessClass, MSG_GP_SET_OPTS       { planOptions = selectedBooleans; }  /* OP_... */
 
-/* Lampe, Schalter oder Stromquelle gewaehlt: gleich einsetzen koennen */
+/***********************************************************************
+ *              MSG_GP_SET_LAMP
+ ***********************************************************************
+ * ZWECK:       Lampe, Schalter oder Stromquelle gewaehlt: merken
+ *              und gleich das Elektrik-Werkzeug einschalten, damit
+ *              man sie sofort einsetzen kann.
+ * EINGABE:     selection ist die Nummer in catalogPieces[].
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_LAMP
 {
-    lampId = selection;
-    if (gBody) SetTool(T_LAMP);
+    chosenLampId = selection;
+    if (activeBody) SetCurrentTool(TOOL_LAMP);
 }
 
-/* Gitter des Lineals nach gridMm und Massstab stellen */
+/***********************************************************************
+ *              UpdateGrid
+ ***********************************************************************
+ * ZWECK:       Gitter des Lineals nach visibleGridMm und Massstab
+ *              stellen.
+ * ZUSTAND:     Ohne offenes Blatt geschieht nichts. 0 heisst kein
+ *              Gitter; sonst wird die Weite von Millimetern am
+ *              Modell in Blattpunkte umgerechnet. Danach wird das
+ *              Blatt neu gezeichnet, damit das Gitter erscheint
+ *              oder verschwindet.
+ ***********************************************************************/
 static void _near
 UpdateGrid(void)
 {
     optr ruler;
 
-    if (!gBody) return;
-    ruler = ConstructOptr(OptrToHandle(gBody), OptrToChunk(@GHorizRuler));
-    if (gridMm) {
-        @call ruler::MSG_VIS_RULER_SET_GRID_SPACING(PtFromMm(gridMm));
+    if (!activeBody) return;
+    ruler = ConstructOptr(OptrToHandle(activeBody), OptrToChunk(@GHorizRuler));
+    if (visibleGridMm) {
+        @call ruler::MSG_VIS_RULER_SET_GRID_SPACING(PointsFromMm(visibleGridMm));
         @call ruler::MSG_VIS_RULER_SHOW_GRID();
     } else {
         @call ruler::MSG_VIS_RULER_HIDE_GRID();
     }
-    @call gBody::MSG_GB_INVALIDATE();
+    @call activeBody::MSG_GB_INVALIDATE();
 }
 
-/* andere Gitterweite gewaehlt (0 = kein Gitter) */
+/***********************************************************************
+ *              MSG_GP_SET_GRID
+ ***********************************************************************
+ * ZWECK:       Andere Gitterweite gewaehlt (selection in mm am
+ *              Modell, 0 = kein Gitter): merken und stellen.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_GRID
 {
-    gridMm = selection;
+    visibleGridMm = selection;
     UpdateGrid();
 }
 
@@ -169,45 +268,64 @@ UpdateGrid(void)
  * Objektvariablen im Zeichenblatt und werden so mitgespeichert. Ein
  * Objekt muss gesperrt sein, solange man seine Variablen anfasst;
  * ObjMarkDirty sagt der Datei, dass sich der Block geaendert hat. */
+/***********************************************************************
+ *              StoreBodySettings
+ ***********************************************************************
+ * ZWECK:       Einstellungen des aktiven Dokuments in die
+ *              Objektvariablen des Zeichenblatts schreiben, damit
+ *              sie mit der Datei gespeichert werden.
+ * ZUSTAND:     Der Block des Blatts wird fuer den Zugriff gesperrt
+ *              und als geaendert vermerkt (ObjMarkDirty). Ohne
+ *              offenes Blatt geschieht nichts.
+ ***********************************************************************/
 static void
-StoreBody(void)
+StoreBodySettings(void)
 {
-    GBodyInstance *bi;
+    GBodyInstance *bodyInstance;
 
-    if (!gBody) return;
-    ObjLockObjBlock(OptrToHandle(gBody));
-    bi = ObjDerefVis(gBody);
-    bi->GBI_scale = gScale;
-    bi->GBI_doll = dollScale;
-    bi->GBI_depth = depthMm;
-    bi->GBI_back = backMm;
-    bi->GBI_mat = matNo;
-    bi->GBI_plateW = plateW;
-    bi->GBI_plateH = plateH;
-    bi->GBI_wallp = wallpCol;
-    bi->GBI_floor = floorCol;
-    ObjMarkDirty(gBody);
-    MemUnlock(OptrToHandle(gBody));
+    if (!activeBody) return;
+    ObjLockObjBlock(OptrToHandle(activeBody));
+    bodyInstance = ObjDerefVis(activeBody);
+    bodyInstance->GBI_scale = activeScale;
+    bodyInstance->GBI_doll = dollScaleDenominator;
+    bodyInstance->GBI_depth = houseDepthMm;
+    bodyInstance->GBI_back = backWallThicknessMm;
+    bodyInstance->GBI_mat = materialIndex;
+    bodyInstance->GBI_plateW = plateWidthMm;
+    bodyInstance->GBI_plateH = plateHeightMm;
+    bodyInstance->GBI_wallp = wallpaperColorIndex;
+    bodyInstance->GBI_floor = floorColorIndex;
+    ObjMarkDirty(activeBody);
+    MemUnlock(OptrToHandle(activeBody));
 }
 
-/* Umkehrung: Einstellungen des aktiven Zeichenblatts uebernehmen */
+/***********************************************************************
+ *              LoadBodySettings
+ ***********************************************************************
+ * ZWECK:       Umkehrung von StoreBodySettings: Einstellungen des
+ *              aktiven Zeichenblatts in die Prozessvariablen
+ *              uebernehmen.
+ * ZUSTAND:     Der Block wird nur fuer das Lesen gesperrt und nicht
+ *              als geaendert vermerkt. Ein offenes Blatt wird
+ *              vorausgesetzt; die Aufrufer pruefen activeBody.
+ ***********************************************************************/
 static void
-LoadBody(void)
+LoadBodySettings(void)
 {
-    GBodyInstance *bi;
+    GBodyInstance *bodyInstance;
 
-    ObjLockObjBlock(OptrToHandle(gBody));
-    bi = ObjDerefVis(gBody);
-    gScale = bi->GBI_scale;
-    dollScale = bi->GBI_doll;
-    depthMm = bi->GBI_depth;
-    backMm = bi->GBI_back;
-    matNo = bi->GBI_mat;
-    plateW = bi->GBI_plateW;
-    plateH = bi->GBI_plateH;
-    wallpCol = bi->GBI_wallp;
-    floorCol = bi->GBI_floor;
-    MemUnlock(OptrToHandle(gBody));
+    ObjLockObjBlock(OptrToHandle(activeBody));
+    bodyInstance = ObjDerefVis(activeBody);
+    activeScale = bodyInstance->GBI_scale;
+    dollScaleDenominator = bodyInstance->GBI_doll;
+    houseDepthMm = bodyInstance->GBI_depth;
+    backWallThicknessMm = bodyInstance->GBI_back;
+    materialIndex = bodyInstance->GBI_mat;
+    plateWidthMm = bodyInstance->GBI_plateW;
+    plateHeightMm = bodyInstance->GBI_plateH;
+    wallpaperColorIndex = bodyInstance->GBI_wallp;
+    floorColorIndex = bodyInstance->GBI_floor;
+    MemUnlock(OptrToHandle(activeBody));
 }
 
 /* Schritte beim Massstabwechsel: erst den alten Wert aus dem Blatt
@@ -221,52 +339,73 @@ LoadBody(void)
  * weil ihre alten Schritte zum neuen Massstab nicht mehr passen. */
 @method GProcessClass, MSG_GP_SET_SCALE
 {
-    word old, ans;
+    word oldScale, dialogAnswer;
 
-    if (!gBody) return;
-    LoadBody();
-    old = gScale;
-    if (old == selection) return;
-    if (FirstChild(gBody, FALSE)) {
+    if (!activeBody) return;
+    /* Schritt 1: alten Massstab aus dem Blatt lesen; derselbe Wert
+     * noch einmal gewaehlt ist kein Wechsel. */
+    LoadBodySettings();
+    oldScale = activeScale;
+    if (oldScale == selection) return;
+    /* Schritt 2: nur fragen, wenn schon etwas auf dem Blatt liegt.
+     * Der Fragetext steht als Ressource StrRescale in gplan.goh und
+     * wird fuer den Dialog kurz gesperrt. */
+    if (FirstChildObject(activeBody, FALSE)) {
         MemLock(OptrToHandle(@StrRescale));
-        ans = UserStandardDialog(0, 0, 0, 0, LMemDeref(@StrRescale),
+        dialogAnswer = UserStandardDialog(0, 0, 0, 0, LMemDeref(@StrRescale),
                                  (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET) |
                                  (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET));
         MemUnlock(OptrToHandle(@StrRescale));
-        if (ans == IC_YES) {
-            RescaleAll(old, selection);
-        } else if (ans != IC_NO) {
-            @send GPScaleList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(old, FALSE);
+        if (dialogAnswer == IC_YES) {
+            RescaleWholePlan(oldScale, selection);
+        } else if (dialogAnswer != IC_NO) {
+            /* Abgebrochen: Auswahl im Menue zurueckstellen */
+            @send GPScaleList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(oldScale, FALSE);
             return;
         }
     }
     /* Fruehere Schritte passen nicht mehr zum neuen Massstab: Merkliste
      * von "Rueckgaengig" leeren */
     @call process::MSG_GEN_PROCESS_UNDO_FLUSH_ACTIONS();
-    gScale = selection;
-    haveLast = FALSE;
-    StoreBody();
+    /* Schritt 3: neuen Massstab uebernehmen, Anschluss ans letzte
+     * Brett loesen, ins Blatt schreiben und das Gitter nachziehen */
+    activeScale = selection;
+    haveLastWallEnd = FALSE;
+    StoreBodySettings();
     UpdateGrid();
 }
 
-/* ein anderes Dokument ist aktiv: seinen Massstab anzeigen */
+/***********************************************************************
+ *              MSG_GP_SYNC_UI
+ ***********************************************************************
+ * ZWECK:       Ein anderes Dokument ist aktiv geworden: Menue und
+ *              Dialoge auf seine Einstellungen stellen.
+ * WIRKUNG:     Nur die Anzeige. Werte in Zentimetern werden durch
+ *              10 geteilt, weil sie im Blatt in Millimetern stehen
+ *              und die Felder Zentimeter zeigen. FALSE heisst
+ *              wieder: keine Apply-Nachricht zurueck an den Prozess.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SYNC_UI
 {
-    if (!gBody) return;
-    LoadBody();
-    @send GPScaleList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(gScale, FALSE);
-    @send GPWallpList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(wallpCol, FALSE);
-    @send GPFloorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(floorCol, FALSE);
-    @send GPUDoll::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(dollScale, FALSE);
-    @send GPUMat::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(matNo, FALSE);
-    @call GPUDepth::MSG_GEN_VALUE_SET_INTEGER_VALUE(depthMm / 10, FALSE);
-    @call GPUBack::MSG_GEN_VALUE_SET_INTEGER_VALUE(backMm, FALSE);
-    @call GPUPlateW::MSG_GEN_VALUE_SET_INTEGER_VALUE(plateW / 10, FALSE);
-    @call GPUPlateH::MSG_GEN_VALUE_SET_INTEGER_VALUE(plateH / 10, FALSE);
-    SelectSymbol(symId, FALSE);                 /* Groesse nach dem Massstab */
-    ShowSymbol();
+    if (!activeBody) return;
+    LoadBodySettings();
+    /* Schritt 1: Auswahlmenues auf Massstab und Farben stellen */
+    @send GPScaleList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(activeScale, FALSE);
+    @send GPWallpList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(wallpaperColorIndex, FALSE);
+    @send GPFloorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(floorColorIndex, FALSE);
+    @send GPUDoll::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(dollScaleDenominator, FALSE);
+    @send GPUMat::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(materialIndex, FALSE);
+    /* Schritt 2: Zahlenfelder des Dialogs "Abmessungen und
+     * Material" fuellen (Tiefe und Platte in cm, Rueckwand in mm) */
+    @call GPUDepth::MSG_GEN_VALUE_SET_INTEGER_VALUE(houseDepthMm / 10, FALSE);
+    @call GPUBack::MSG_GEN_VALUE_SET_INTEGER_VALUE(backWallThicknessMm, FALSE);
+    @call GPUPlateW::MSG_GEN_VALUE_SET_INTEGER_VALUE(plateWidthMm / 10, FALSE);
+    @call GPUPlateH::MSG_GEN_VALUE_SET_INTEGER_VALUE(plateHeightMm / 10, FALSE);
+    /* Schritt 3: Moebelgroesse und 3D-Bild zum neuen Dokument */
+    SelectSymbol(chosenSymbolId, FALSE);                 /* Groesse nach dem Massstab */
+    RefreshSymbolPreview();
     @send GPDContent::MSG_VIS_INVALIDATE();     /* 3D-Ansicht */
-    StatusHint();
+    ShowToolHint();
 }
 
 /***********************************************************************
@@ -276,51 +415,81 @@ LoadBody(void)
  * beim naechsten Zeichnen damit.
  ***********************************************************************/
 
-/* ganze Zahl aus einem Eingabefeld */
+/***********************************************************************
+ *              ReadDialogValue
+ ***********************************************************************
+ * ZWECK:       Ganze Zahl aus einem Eingabefeld lesen.
+ * PARAMETER:   valueObject  das Eingabefeld (GenValueClass)
+ * RUECKGABE:   Der ganzzahlige Teil; das Feld liefert eine
+ *              Festkommazahl mit 16 Bit Nachkomma, darum die
+ *              Verschiebung um 16 Stellen.
+ ***********************************************************************/
 static word
-ReadValue(optr value)
+ReadDialogValue(optr valueObject)
 {
-    sdword v = @call value::MSG_GEN_VALUE_GET_VALUE();
+    sdword fixedValue = @call valueObject::MSG_GEN_VALUE_GET_VALUE();
 
-    return (word) (v >> 16);
+    return (word) (fixedValue >> 16);
 }
 
-/* Knopf "Werte uebernehmen" im Dialog "Abmessungen und Material". Vorhandene
- * Moebel behalten ihre Groesse, neue richten sich nach dem Massstab. */
+/***********************************************************************
+ *              MSG_GP_SETUP_APPLY
+ ***********************************************************************
+ * ZWECK:       Knopf "Werte uebernehmen" im Dialog "Abmessungen und
+ *              Material".
+ * WIRKUNG:     Die Feldwerte werden ins Blatt geschrieben und damit
+ *              gespeichert. Tiefe und Platte stehen im Dialog in
+ *              Zentimetern, im Blatt in Millimetern (mal 10);
+ *              die Rueckwand steht schon in Millimetern.
+ *              Vorhandene Moebel behalten ihre Groesse, neue
+ *              richten sich nach dem Massstab.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SETUP_APPLY
 {
-    if (!gBody) return;
-    LoadBody();
-    dollScale = @call GPUDoll::MSG_GEN_ITEM_GROUP_GET_SELECTION();
-    matNo = @call GPUMat::MSG_GEN_ITEM_GROUP_GET_SELECTION();
-    depthMm = ReadValue(@GPUDepth) * 10;
-    backMm = ReadValue(@GPUBack);
-    plateW = ReadValue(@GPUPlateW) * 10;
-    plateH = ReadValue(@GPUPlateH) * 10;
-    if (plateH > plateW) {                      /* lange Seite zuerst */
-        word t = plateW;
-        plateW = plateH;
-        plateH = t;
+    if (!activeBody) return;
+    LoadBodySettings();
+    /* Schritt 1: Auswahl und Felder aus dem Dialog lesen */
+    dollScaleDenominator = @call GPUDoll::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    materialIndex = @call GPUMat::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    houseDepthMm = ReadDialogValue(@GPUDepth) * 10;
+    backWallThicknessMm = ReadDialogValue(@GPUBack);
+    plateWidthMm = ReadDialogValue(@GPUPlateW) * 10;
+    plateHeightMm = ReadDialogValue(@GPUPlateH) * 10;
+    if (plateHeightMm > plateWidthMm) {                      /* lange Seite zuerst */
+        word swapWidthMm = plateWidthMm;
+        plateWidthMm = plateHeightMm;
+        plateHeightMm = swapWidthMm;
     }
-    StoreBody();
+    /* Schritt 2: speichern und den Dialog auf die gueltigen Werte
+     * zurueckstellen (etwa nach dem Vertauschen der Plattenseiten) */
+    StoreBodySettings();
     @send process::MSG_GP_SYNC_UI();            /* Dialog zeigt, was gilt */
 }
 
+/***********************************************************************
+ *              MSG_GP_SET_WALLP / MSG_GP_SET_FLOOR
+ ***********************************************************************
+ * ZWECK:       Tapeten- bzw. Bodenfarbe fuer das 3D-Bild gewaehlt.
+ * EINGABE:     selection ist die Nummer in der Farbtabelle
+ *              (gobj.goh); die Reihenfolge steht in gplan.goh.
+ * WIRKUNG:     Wert ins Blatt schreiben (gespeichert) und die
+ *              3D-Ansicht neu zeichnen lassen.
+ ***********************************************************************/
 @method GProcessClass, MSG_GP_SET_WALLP
 {
-    if (!gBody) return;
-    LoadBody();
-    wallpCol = selection;
-    StoreBody();
+    if (!activeBody) return;
+    LoadBodySettings();
+    wallpaperColorIndex = selection;
+    StoreBodySettings();
     @send GPDContent::MSG_VIS_INVALIDATE();
 }
 
 @method GProcessClass, MSG_GP_SET_FLOOR
 {
-    if (!gBody) return;
-    LoadBody();
-    floorCol = selection;
-    StoreBody();
+    if (!activeBody) return;
+    LoadBodySettings();
+    floorColorIndex = selection;
+    StoreBodySettings();
     @send GPDContent::MSG_VIS_INVALIDATE();
 }
 
@@ -328,24 +497,34 @@ ReadValue(optr value)
  *              Brett nach Mass
  ***********************************************************************/
 
-/* Mitte des sichtbaren Ausschnitts, eingerastet */
+/***********************************************************************
+ *              VisibleCenter
+ ***********************************************************************
+ * ZWECK:       Mitte des sichtbaren Ausschnitts, auf das Fangraster
+ *              eingerastet.
+ * PARAMETER:   center  Ergebnis als Punkt auf dem Blatt
+ * WIRKUNG:     Der Ausschnitt kommt vom Zeichenstatus des Blatts;
+ *              gibt es keinen, gilt die Blattmitte als Vorgabe.
+ *              Eingerastet wird ueber Millimeter, damit der Anfang
+ *              auf demselben Raster liegt wie gezogene Bretter.
+ ***********************************************************************/
 static void
-VisibleCenter(FPt *c)
+VisibleCenter(FixedPoint *center)
 {
-    GStateHandle gs = @call gBody::MSG_GB_CREATE_GSTATE();
-    RectDWord r;
+    GStateHandle gState = @call activeBody::MSG_GB_CREATE_GSTATE();
+    RectDWord visibleBounds;
 
-    r.RD_left = r.RD_top = 0;
-    r.RD_right = DEF_WIDTH;
-    r.RD_bottom = DEF_HEIGHT;
-    if (gs) {                                   /* sonst Blattmitte */
-        GrGetWinBoundsDWord(gs, &r);
-        GrDestroyState(gs);
+    visibleBounds.RD_left = visibleBounds.RD_top = 0;
+    visibleBounds.RD_right = DEFAULT_WIDTH;
+    visibleBounds.RD_bottom = DEFAULT_HEIGHT;
+    if (gState) {                                   /* sonst Blattmitte */
+        GrGetWinBoundsDWord(gState, &visibleBounds);
+        GrDestroyState(gState);
     }
-    c->x = MakeWWFixed((sword) ((r.RD_left + r.RD_right) / 2));
-    c->y = MakeWWFixed((sword) ((r.RD_top + r.RD_bottom) / 2));
-    c->x = PtFromMm(SnapMm(MmFromPt(c->x)));
-    c->y = PtFromMm(SnapMm(MmFromPt(c->y)));
+    center->x = MakeWWFixed((sword) ((visibleBounds.RD_left + visibleBounds.RD_right) / 2));
+    center->y = MakeWWFixed((sword) ((visibleBounds.RD_top + visibleBounds.RD_bottom) / 2));
+    center->x = PointsFromMm(SnapToGridMm(MmFromPoints(center->x)));
+    center->y = PointsFromMm(SnapToGridMm(MmFromPoints(center->y)));
 }
 
 /* Knopf "Brett zeichnen": schliesst an das letzte Brett an, so laesst
@@ -357,55 +536,77 @@ VisibleCenter(FPt *c)
  * Rueckgaengig-Schritt. */
 @method GProcessClass, MSG_GP_WALL_APPLY
 {
-    /* rechts, unten, links, oben */
-    static const sbyte dirX[4] = { 1, 0, -1, 0 }, dirY[4] = { 0, 1, 0, -1 };
-    sdword len;
-    WWFixedAsDWord ang;
-    word dir;
-    FPt a, b, u;
+    /* Einheitsvektoren der vier Richtungen, Reihenfolge wie im
+     * Dialog: rechts, unten, links, oben */
+    static const sbyte directionStepX[4] = { 1, 0, -1, 0 }, directionStepY[4] = { 0, 1, 0, -1 };
+    sdword lengthMm;
+    WWFixedAsDWord angleDegrees;
+    word directionIndex;
+    FixedPoint startPoint, endPoint, directionVector;
 
-    if (!gBody) return;
-    len = @call GPLLength::MSG_GEN_VALUE_GET_VALUE();
-    len = (len >> 16) * 10;
-    dir = @call GPLDir::MSG_GEN_ITEM_GROUP_GET_SELECTION();
-    if (dir < 4) {
-        u.x = MakeWWFixed(dirX[dir]);
-        u.y = MakeWWFixed(dirY[dir]);
+    if (!activeBody) return;
+    /* Schritt 1: Laenge aus dem Feld lesen (Festkommazahl, darum
+     * >> 16) und mit 10 umrechnen, bevor PointsFromMm sie als
+     * Millimeter am Modell nimmt. Warum der Faktor 10 zur
+     * Feldangabe in Millimetern gehoert, ist im Code nicht
+     * belegt; er bleibt unveraendert. */
+    lengthMm = @call GPLLength::MSG_GEN_VALUE_GET_VALUE();
+    lengthMm = (lengthMm >> 16) * 10;
+    /* Schritt 2: Richtung als Vektor der Laenge 1, entweder eine
+     * der vier Hauptrichtungen oder frei als Winkel in Grad */
+    directionIndex = @call GPLDir::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (directionIndex < 4) {
+        directionVector.x = MakeWWFixed(directionStepX[directionIndex]);
+        directionVector.y = MakeWWFixed(directionStepY[directionIndex]);
     } else {
-        ang = @call GPLAngle::MSG_GEN_VALUE_GET_VALUE();
-        u.x = GrQuickCosine(ang);
-        u.y = -(sdword) GrQuickSine(ang);       /* auf dem Blatt geht y abwaerts */
+        angleDegrees = @call GPLAngle::MSG_GEN_VALUE_GET_VALUE();
+        directionVector.x = GrQuickCosine(angleDegrees);
+        directionVector.y = -(sdword) GrQuickSine(angleDegrees);       /* auf dem Blatt geht y abwaerts */
     }
-    if (haveLast) a = lastEnd; else VisibleCenter(&a);
-    Along(&b, &a, &u, PtFromMm(len));
-    UndoBegin(@UndoWall);
-    MakeBegin();
-    Deselect();
-    AddWall(&a, &b, wallMm);
-    MakeEnd();
-    UndoEnd();
-    Deselect();
-    lastEnd = b;                                /* hier geht es weiter */
-    haveLast = TRUE;
+    /* Schritt 3: Anfang am Ende des letzten Bretts oder in der
+     * Ausschnittmitte, Ende daraus in Laenge und Richtung */
+    if (haveLastWallEnd) startPoint = lastWallEnd; else VisibleCenter(&startPoint);
+    PointAlong(&endPoint, &startPoint, &directionVector, PointsFromMm(lengthMm));
+    /* Schritt 4: Brett als ein Rueckgaengig-Schritt anlegen; die
+     * Markierung wird vorher und nachher geloest, damit nur das
+     * neue Brett uebrig bleibt bzw. gar nichts markiert ist */
+    BeginUndoChain(@UndoWall);
+    BeginMakeGroup();
+    DeselectAllShapes();
+    AddWallShape(&startPoint, &endPoint, wallThicknessMm);
+    EndMakeGroup();
+    EndUndoChain();
+    DeselectAllShapes();
+    lastWallEnd = endPoint;                                /* hier geht es weiter */
+    haveLastWallEnd = TRUE;
 }
 
 /***********************************************************************
  *              Programmstart
  ***********************************************************************/
 
-/* Symbol der Dokumente eintragen, damit der GeoManager sie mit Bild
- * zeigt */
+/***********************************************************************
+ *              MSG_GEN_PROCESS_OPEN_APPLICATION
+ ***********************************************************************
+ * ZWECK:       Programmstart: Symbol der Dokumente eintragen, damit
+ *              der GeoManager sie mit Bild zeigt, und den Katalog
+ *              auf die erste Gruppe und ihr erstes Stueck stellen.
+ * WIRKUNG:     Das Token PUPD ist die Kennung der Dokumentdateien
+ *              (DOC_TOKEN in puppen.goc) und darf sich nicht
+ *              aendern, sonst erkennen GeoManager und Programm
+ *              alte Dateien nicht wieder.
+ ***********************************************************************/
 @method GProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
-    word n;
+    word pieceCount;
 
-    TokenDefineToken(TOKEN_CHARS('P', 'U', 'P', 'D'), MANUF_ID, @GDocMonikerList, 0);
+    TokenDefineToken(TOKEN_CHARS('P', 'U', 'P', 'D'), MANUFACTURER_ID, @GDocMonikerList, 0);
     @callsuper();
-    CatStart(0, &n);
-    @call GPYList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(n);
+    CategoryStart(0, &pieceCount);
+    @call GPYList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(pieceCount);
     @call GPYList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0, FALSE);
     SelectSymbol(0, FALSE);
-    StatusHint();
+    ShowToolHint();
 }
 
 #pragma code_seg()

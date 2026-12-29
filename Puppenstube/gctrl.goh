@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gctrl.goh  -  Steuerungen fuer die Werkzeuggruppen Brett,
  *                           Zimmer, Zimmername, Durchgang, Fenster,
  *                           Moebel, Elektrik, Mass und Auswertung
@@ -11,7 +11,7 @@
  *  Teile der Benutzer ausgeblendet hat.
  *
  *  NEUE GRUPPE: Baustein und Steuerung in gplan.goh, eine Zeile in
- *  parts[] und FillPart() hier, Eintraege in GDToolGroupList (gdraw.goh)
+ *  parts[] und FillControlPart() hier, Eintraege in GDToolGroupList (gdraw.goh)
  *  und in der Liste SELF_LOAD_OPTIONS (puppen.goc).
  *
  *  SPDX-License-Identifier: Apache-2.0
@@ -19,80 +19,93 @@
  *
  ***********************************************************************/
 
+/* Lesehilfe: Erst stehen die Teil-Listen aller neun Gruppen (je eine
+ * Liste der Knoepfe und eine der Namen fuer "Werkzeugleisten
+ * einrichten"), dann die drei Methoden, mit denen GenControlClass
+ * daraus eine sichtbare Gruppe baut und ihren Stand nachfuehrt.
+ * Die Knoepfe selbst sind Vorlagen in gplan.goh; hier steht nur,
+ * welche davon zu welcher Gruppe gehoeren. */
 #pragma code_seg("CtrlCode")
 
+/* Die drei Bits unten sind die Stellen in der Teil-Maske einer
+ * Gruppe: Bit 0 das Werkzeug, Bit 1 und 2 die weiteren Teile.
+ * Die Auswertung hat vier Knoepfe und benutzt dafuer vier Bits
+ * (0x0001 bis 0x0008) direkt in ihrer Liste. */
 /* Teile einer Gruppe, je ein Bit */
-#define PF_TOOL     0x0001      /* Bildknopf des Werkzeugs */
-#define PF_LIST1    0x0002      /* erste Liste oder Knopf "Moebel..." */
-#define PF_LIST2    0x0004      /* zweite Liste oder Knopf "Verdrahten" */
+#define FEATURE_TOOL     0x0001      /* Bildknopf des Werkzeugs */
+#define FEATURE_LIST1    0x0002      /* erste Liste oder Knopf "Moebel..." */
+#define FEATURE_LIST2    0x0004      /* zweite Liste oder Knopf "Verdrahten" */
 
 /* Teile in der Reihenfolge, in der sie in der Leiste stehen */
-static const GenControlChildInfo wallKids[]   = {
-    { OptrToChunk(@GTWallTool),    PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTWallThick),   PF_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
-static const GenControlChildInfo roomKids[]   = {
-    { OptrToChunk(@GTRoomTool),    PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTRoomName),    PF_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
-static const GenControlChildInfo areaKids[]   = {
-    { OptrToChunk(@GTAreaTool),    PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE } };
-static const GenControlChildInfo doorKids[]   = {
-    { OptrToChunk(@GTDoorTool),    PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTDoorKind),    PF_LIST1, GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTDoorWidth),   PF_LIST2, GCCF_IS_DIRECTLY_A_FEATURE } };
-static const GenControlChildInfo windowKids[] = {
-    { OptrToChunk(@GTWindowTool),  PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTWindowSize), PF_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
-static const GenControlChildInfo symbolKids[] = {
-    { OptrToChunk(@GTSymbolTool),  PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTSymbolButton), PF_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
-static const GenControlChildInfo dimKids[]    = {
-    { OptrToChunk(@GTDimTool),     PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo wallChildren[]   = {
+    { OptrToChunk(@GTWallTool),    FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTWallThick),   FEATURE_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo roomChildren[]   = {
+    { OptrToChunk(@GTRoomTool),    FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTRoomName),    FEATURE_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo areaChildren[]   = {
+    { OptrToChunk(@GTAreaTool),    FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo doorChildren[]   = {
+    { OptrToChunk(@GTDoorTool),    FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTDoorKind),    FEATURE_LIST1, GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTDoorWidth),   FEATURE_LIST2, GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo windowChildren[] = {
+    { OptrToChunk(@GTWindowTool),  FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTWindowSize), FEATURE_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo symbolChildren[] = {
+    { OptrToChunk(@GTSymbolTool),  FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTSymbolButton), FEATURE_LIST1, GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo dimChildren[]    = {
+    { OptrToChunk(@GTDimTool),     FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE } };
 
-static const GenControlChildInfo lampKids[]   = {
-    { OptrToChunk(@GTLampTool),    PF_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTLampList),    PF_LIST1, GCCF_IS_DIRECTLY_A_FEATURE },
-    { OptrToChunk(@GTLampWire),    PF_LIST2, GCCF_IS_DIRECTLY_A_FEATURE } };
+static const GenControlChildInfo lampChildren[]   = {
+    { OptrToChunk(@GTLampTool),    FEATURE_TOOL,  GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTLampList),    FEATURE_LIST1, GCCF_IS_DIRECTLY_A_FEATURE },
+    { OptrToChunk(@GTLampWire),    FEATURE_LIST2, GCCF_IS_DIRECTLY_A_FEATURE } };
 /* Auswertung: vier gewoehnliche Knoepfe, kein Werkzeug */
-static const GenControlChildInfo actionKids[] = {
+static const GenControlChildInfo actionChildren[] = {
     { OptrToChunk(@GTAction3D),    0x0001,   GCCF_IS_DIRECTLY_A_FEATURE },
     { OptrToChunk(@GTActionBook),  0x0002,   GCCF_IS_DIRECTLY_A_FEATURE },
     { OptrToChunk(@GTActionShop),  0x0004,   GCCF_IS_DIRECTLY_A_FEATURE },
     { OptrToChunk(@GTActionCheck), 0x0008,   GCCF_IS_DIRECTLY_A_FEATURE } };
 
 /* dieselben Teile mit Namen fuer "Werkzeugleisten einrichten".
- * Achtung: Die Reihenfolge muss den Bits entsprechen, PF_TOOL zuerst;
+ * Achtung: Die Reihenfolge muss den Bits entsprechen, FEATURE_TOOL zuerst;
  * sonst entfernt GenControlClass beim Ausblenden das falsche Teil. */
-static const GenControlFeaturesInfo wallFeat[]   = {
+static const GenControlFeaturesInfo wallFeatures[]   = {
     { OptrToChunk(@GTWallTool),     @GFTool,   0 },
     { OptrToChunk(@GTWallThick),    @GFThick,  0 } };
-static const GenControlFeaturesInfo roomFeat[]   = {
+static const GenControlFeaturesInfo roomFeatures[]   = {
     { OptrToChunk(@GTRoomTool),     @GFTool,   0 },
     { OptrToChunk(@GTRoomName),     @GFName,   0 } };
-static const GenControlFeaturesInfo areaFeat[]   = {
+static const GenControlFeaturesInfo areaFeatures[]   = {
     { OptrToChunk(@GTAreaTool),     @GFTool,   0 } };
-static const GenControlFeaturesInfo doorFeat[]   = {
+static const GenControlFeaturesInfo doorFeatures[]   = {
     { OptrToChunk(@GTDoorTool),     @GFTool,   0 },
     { OptrToChunk(@GTDoorKind),     @GFKind,   0 },
     { OptrToChunk(@GTDoorWidth),    @GFWidth,  0 } };
-static const GenControlFeaturesInfo windowFeat[] = {
+static const GenControlFeaturesInfo windowFeatures[] = {
     { OptrToChunk(@GTWindowTool),   @GFTool,   0 },
     { OptrToChunk(@GTWindowSize),  @GFWidth,  0 } };
-static const GenControlFeaturesInfo symbolFeat[] = {
+static const GenControlFeaturesInfo symbolFeatures[] = {
     { OptrToChunk(@GTSymbolTool),   @GFTool,   0 },
     { OptrToChunk(@GTSymbolButton), @GFChoose, 0 } };
-static const GenControlFeaturesInfo dimFeat[]    = {
+static const GenControlFeaturesInfo dimFeatures[]    = {
     { OptrToChunk(@GTDimTool),      @GFTool,   0 } };
 
-static const GenControlFeaturesInfo lampFeat[]   = {
+static const GenControlFeaturesInfo lampFeatures[]   = {
     { OptrToChunk(@GTLampTool),     @GFTool,   0 },
     { OptrToChunk(@GTLampList),     @GFChoose, 0 },
     { OptrToChunk(@GTLampWire),     @GFWire,   0 } };
-static const GenControlFeaturesInfo actionFeat[] = {
+static const GenControlFeaturesInfo actionFeatures[] = {
     { OptrToChunk(@GTAction3D),     @GF3D,     0 },
     { OptrToChunk(@GTActionBook),   @GFBook,   0 },
     { OptrToChunk(@GTActionShop),   @GFShop,   0 },
     { OptrToChunk(@GTActionCheck),  @GFCheck,  0 } };
 
+/* Die Schluessel unten sind gespeicherte Daten in GEOS.INI: Wer
+ * einen umbenennt, verliert die vom Benutzer eingestellte
+ * Anordnung dieser Gruppe. Darum bleiben sie woertlich stehen. */
 /* Schluessel in GEOS.INI fuer die Wahl des Benutzers */
 static const char keyWall[]   = "planWall";
 static const char keyRoom[]   = "planRoom";
@@ -105,75 +118,126 @@ static const char keyLamp[]   = "planLamp";
 static const char keyAction[] = "planAction";
 
 /***********************************************************************
- *              FillPart
+ *              FillControlPart
  ***********************************************************************
  * ZWECK:       Bauplan einer Gruppe eintragen.
  * PARAMETER:   info   Bauplan fuer GenControlClass
  *              block  Baustein (Resource) mit den Knoepfen
  *              key    Schluessel in GEOS.INI
  *              name   Name der Gruppe
- *              kids, feat, n   Teile, ihre Namen und Anzahl
+ *              childInfos, featureInfos, childCount
+ *                                 Teile, ihre Namen und ihre Anzahl;
+ *                                 beide Listen sind gleich lang
+ * ZUSTAND:     info wird erst ganz genullt, dann gefuellt; alle
+ *              Teile gelten anfangs als sichtbar.
  ***********************************************************************/
 static void _near
-FillPart(GenControlBuildInfo *info, MemHandle block, const char *key, optr name,
-         const GenControlChildInfo *kids, const GenControlFeaturesInfo *feat, word n)
+FillControlPart(GenControlBuildInfo *info, MemHandle block, const char *key, optr name,
+         const GenControlChildInfo *childInfos, const GenControlFeaturesInfo *featureInfos, word childCount)
 {
+    /* Schritt 1: alles auf Null, damit kein Feld der Oberklasse
+     * einen alten Wert behaelt. */
     memset(info, 0, sizeof(GenControlBuildInfo));
+    /* Schritt 2: Schluessel, Gruppenname und Vorlagen-Block. */
     info->GCBI_initFileKey = key;
     info->GCBI_controllerName = name;
     info->GCBI_toolBlock = block;
-    info->GCBI_toolList = kids;
-    info->GCBI_toolCount = n;
-    info->GCBI_toolFeaturesList = feat;
-    info->GCBI_toolFeaturesCount = n;
-    info->GCBI_toolFeatures = (1 << n) - 1;     /* am Anfang alles zeigen */
+    /* Schritt 3: Teil-Liste und Namens-Liste mit derselben Anzahl;
+     * die Maske (1 << childCount) - 1 hat je Teil ein Bit gesetzt. */
+    info->GCBI_toolList = childInfos;
+    info->GCBI_toolCount = childCount;
+    info->GCBI_toolFeaturesList = featureInfos;
+    info->GCBI_toolFeaturesCount = childCount;
+    info->GCBI_toolFeatures = (1 << childCount) - 1;     /* am Anfang alles zeigen */
 }
 
+/***********************************************************************
+ *              MSG_GEN_CONTROL_GET_INFO
+ ***********************************************************************
+ * ZWECK:       GenControlClass fragt nach dem Bauplan dieser Gruppe.
+ * EINGABE:     pself->GPCI_tool sagt, welche Gruppe es ist; info ist
+ *              der zu fuellende Bauplan (beides von der Oberklasse).
+ * WIRKUNG:     Nur info wird gefuellt. Der Block ist der der Vorlage
+ *              des ersten Knopfs, weil alle Teile einer Gruppe in
+ *              demselben Block stehen (gplan.goh). Unbekannte oder
+ *              Mass-Gruppe faellt in den default-Zweig.
+ ***********************************************************************/
 /* GenControlClass fragt nach dem Bauplan */
 @method GPlanControlClass, MSG_GEN_CONTROL_GET_INFO
 {
     switch (pself->GPCI_tool) {
-        case T_WALL:   FillPart(info, HandleOf(@GTWallTool), keyWall, @GNWall, wallKids, wallFeat, 2); break;
-        case T_ROOM:   FillPart(info, HandleOf(@GTRoomTool), keyRoom, @GNRoom, roomKids, roomFeat, 2); break;
-        case T_AREA:   FillPart(info, HandleOf(@GTAreaTool), keyArea, @GNArea, areaKids, areaFeat, 1); break;
-        case T_DOOR:   FillPart(info, HandleOf(@GTDoorTool), keyDoor, @GNDoor, doorKids, doorFeat, 3); break;
-        case T_WINDOW: FillPart(info, HandleOf(@GTWindowTool), keyWindow, @GNWindow, windowKids, windowFeat, 2); break;
-        case T_SYMBOL: FillPart(info, HandleOf(@GTSymbolTool), keySymbol, @GNSymbol, symbolKids, symbolFeat, 2); break;
-        case T_LAMP:   FillPart(info, HandleOf(@GTLampTool), keyLamp, @GNLamp, lampKids, lampFeat, 3); break;
-        case T_ACTION: FillPart(info, HandleOf(@GTAction3D), keyAction, @GNAction, actionKids, actionFeat, 4); break;
-        default:       FillPart(info, HandleOf(@GTDimTool), keyDim, @GNDim, dimKids, dimFeat, 1); break;
+        case TOOL_WALL:   FillControlPart(info, HandleOf(@GTWallTool), keyWall, @GNWall, wallChildren, wallFeatures, 2); break;
+        case TOOL_ROOM:   FillControlPart(info, HandleOf(@GTRoomTool), keyRoom, @GNRoom, roomChildren, roomFeatures, 2); break;
+        case TOOL_AREA:   FillControlPart(info, HandleOf(@GTAreaTool), keyArea, @GNArea, areaChildren, areaFeatures, 1); break;
+        case TOOL_DOOR:   FillControlPart(info, HandleOf(@GTDoorTool), keyDoor, @GNDoor, doorChildren, doorFeatures, 3); break;
+        case TOOL_WINDOW: FillControlPart(info, HandleOf(@GTWindowTool), keyWindow, @GNWindow, windowChildren, windowFeatures, 2); break;
+        case TOOL_SYMBOL: FillControlPart(info, HandleOf(@GTSymbolTool), keySymbol, @GNSymbol, symbolChildren, symbolFeatures, 2); break;
+        case TOOL_LAMP:   FillControlPart(info, HandleOf(@GTLampTool), keyLamp, @GNLamp, lampChildren, lampFeatures, 3); break;
+        case TOOL_ACTION: FillControlPart(info, HandleOf(@GTAction3D), keyAction, @GNAction, actionChildren, actionFeatures, 4); break;
+        default:       FillControlPart(info, HandleOf(@GTDimTool), keyDim, @GNDim, dimChildren, dimFeatures, 1); break;
     }
 }
 
-/* Bildknopf des Werkzeugs t in der kopierten Gruppe finden */
+/***********************************************************************
+ *              ToolButton
+ ***********************************************************************
+ * ZWECK:       Bildknopf eines Werkzeugs in einer kopierten Gruppe
+ *              finden.
+ * PARAMETER:   block  Block der Kopie in der Leiste
+ *              tool   Werkzeugnummer TOOL_...
+ * RUECKGABE:   Adresse des Knopfs in der Kopie. Die Chunk-Nummer
+ *              kommt von der Vorlage, der Block von der Kopie;
+ *              darum zeigt das Ergebnis auf die Kopie, nicht auf
+ *              die Vorlage. Alles Unbekannte gibt den Mass-Knopf.
+ ***********************************************************************/
 static optr _near
-ToolButton(MemHandle block, word t)
+ToolButton(MemHandle block, word tool)
 {
-    switch (t) {
-        case T_WALL:   return ConstructOptr(block, OptrToChunk(@GTWallTool));
-        case T_ROOM:   return ConstructOptr(block, OptrToChunk(@GTRoomTool));
-        case T_AREA:   return ConstructOptr(block, OptrToChunk(@GTAreaTool));
-        case T_DOOR:   return ConstructOptr(block, OptrToChunk(@GTDoorTool));
-        case T_WINDOW: return ConstructOptr(block, OptrToChunk(@GTWindowTool));
-        case T_SYMBOL: return ConstructOptr(block, OptrToChunk(@GTSymbolTool));
-        case T_LAMP:   return ConstructOptr(block, OptrToChunk(@GTLampTool));
+    switch (tool) {
+        case TOOL_WALL:   return ConstructOptr(block, OptrToChunk(@GTWallTool));
+        case TOOL_ROOM:   return ConstructOptr(block, OptrToChunk(@GTRoomTool));
+        case TOOL_AREA:   return ConstructOptr(block, OptrToChunk(@GTAreaTool));
+        case TOOL_DOOR:   return ConstructOptr(block, OptrToChunk(@GTDoorTool));
+        case TOOL_WINDOW: return ConstructOptr(block, OptrToChunk(@GTWindowTool));
+        case TOOL_SYMBOL: return ConstructOptr(block, OptrToChunk(@GTSymbolTool));
+        case TOOL_LAMP:   return ConstructOptr(block, OptrToChunk(@GTLampTool));
     }
     return ConstructOptr(block, OptrToChunk(@GTDimTool));
 }
 
+/***********************************************************************
+ *              PressButton
+ ***********************************************************************
+ * ZWECK:       Werkzeugknopf als gedrueckt oder losgelassen zeigen,
+ *              ohne dass dabei eine Nachricht an den Prozess geht
+ *              (FALSE = keine Apply-Nachricht).
+ * PARAMETER:   button    der Knopf in der kopierten Gruppe
+ *              isActive  TRUE, wenn dieses Werkzeug gerade gilt
+ *              tool      Werkzeugnummer; sie ist zugleich die
+ *                        Auswahl-Nummer des Knopfs
+ ***********************************************************************/
 static void _near
-PressButton(optr button, Boolean on, word t)
+PressButton(optr button, Boolean isActive, word tool)
 {
-    if (on) @call button::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(t, FALSE);
+    if (isActive) @call button::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(tool, FALSE);
     else    @call button::MSG_GEN_ITEM_GROUP_SET_NONE_SELECTED(FALSE);
 }
 
+/***********************************************************************
+ *              SetListSelection
+ ***********************************************************************
+ * ZWECK:       Eine aufklappende Liste in der kopierten Gruppe auf
+ *              den aktuellen Wert stellen, wieder ohne Apply-
+ *              Nachricht (FALSE), damit kein Befehl ausgeloest wird.
+ * PARAMETER:   block  Block der Kopie, list  Chunk der Liste darin,
+ *              value  Auswahl-Nummer des gewuenschten Eintrags
+ ***********************************************************************/
 static void _near
-SetList(MemHandle block, ChunkHandle list, word value)
+SetListSelection(MemHandle block, ChunkHandle list, word value)
 {
-    optr o = ConstructOptr(block, list);
+    optr object = ConstructOptr(block, list);
 
-    @call o::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(value, FALSE);
+    @call object::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(value, FALSE);
 }
 
 /***********************************************************************
@@ -185,31 +249,49 @@ SetList(MemHandle block, ChunkHandle list, word value)
  ***********************************************************************/
 @method GPlanControlClass, MSG_GEN_CONTROL_TWEAK_DUPLICATED_TOOLBOX_UI
 {
-    word t = pself->GPCI_tool;
+    /* toolBlock kommt von der Oberklasse: Block der frischen Kopie */
+    word tool = pself->GPCI_tool;
 
-    if (t == T_ACTION) return;                  /* hat nur Knoepfe */
-    PressButton(ToolButton(toolBlock, t), t == curTool, t);
-    switch (t) {
-        case T_WALL:   SetList(toolBlock, OptrToChunk(@GTWallThick), wallMm); break;
-        case T_ROOM:   SetList(toolBlock, OptrToChunk(@GTRoomName), roomName); break;
-        case T_LAMP:   SetList(toolBlock, OptrToChunk(@GTLampList), lampId); break;
-        case T_WINDOW: SetList(toolBlock, OptrToChunk(@GTWindowSize), winSize); break;
-        case T_DOOR:
-            SetList(toolBlock, OptrToChunk(@GTDoorKind), doorKind);
-            SetList(toolBlock, OptrToChunk(@GTDoorWidth), doorCm);
+    if (tool == TOOL_ACTION) return;                  /* hat nur Knoepfe */
+    /* Schritt 1: Knopf nur dann gedrueckt zeigen, wenn dieses
+     * Werkzeug gerade das aktive ist. */
+    PressButton(ToolButton(toolBlock, tool), tool == currentTool, tool);
+    /* Schritt 2: die Listen der Gruppe auf die gemerkten Vorgaben
+     * stellen (Dicke, Name, Lampe, Fenster, Durchgang). Gruppen
+     * ohne Liste brauchen hier nichts. */
+    switch (tool) {
+        case TOOL_WALL:   SetListSelection(toolBlock, OptrToChunk(@GTWallThick), wallThicknessMm); break;
+        case TOOL_ROOM:   SetListSelection(toolBlock, OptrToChunk(@GTRoomName), roomNameIndex); break;
+        case TOOL_LAMP:   SetListSelection(toolBlock, OptrToChunk(@GTLampList), chosenLampId); break;
+        case TOOL_WINDOW: SetListSelection(toolBlock, OptrToChunk(@GTWindowSize), chosenWindowSizeIndex); break;
+        case TOOL_DOOR:
+            SetListSelection(toolBlock, OptrToChunk(@GTDoorKind), chosenDoorKind);
+            SetListSelection(toolBlock, OptrToChunk(@GTDoorWidth), chosenDoorWidthCm);
             break;
     }
 }
 
-/* ein anderes Werkzeug ist aktiv: Knopf ein- oder ausschalten, falls die
- * Gruppe gerade in einer Leiste steht und der Knopf nicht ausgeblendet ist */
+/***********************************************************************
+ *              MSG_GPC_SHOW_TOOL
+ ***********************************************************************
+ * ZWECK:       Ein anderes Werkzeug ist aktiv geworden: den Knopf
+ *              dieser Gruppe ein- oder ausschalten.
+ * EINGABE:     tool ist das neu aktive Werkzeug (aus der
+ *              Klassendefinition in puppen.goc, Register cx).
+ * WIRKUNG:     Nur die Anzeige. Steht die Gruppe in keiner Leiste
+ *              oder hat der Benutzer den Knopf ausgeblendet, gibt
+ *              es nichts zu zeigen; die drei Pruefungen unten
+ *              fangen genau diese Faelle ab.
+ ***********************************************************************/
 @method GPlanControlClass, MSG_GPC_SHOW_TOOL
 {
-    TempGenControlInstance *ti = ObjVarFindData(oself, TEMP_GEN_CONTROL_INSTANCE);
-    word t = pself->GPCI_tool;
+    /* Zusatzdaten der Oberklasse: nur vorhanden, solange die Gruppe
+     * in einer Leiste aufgebaut ist */
+    TempGenControlInstance *controlInstance = ObjVarFindData(oself, TEMP_GEN_CONTROL_INSTANCE);
+    word groupTool = pself->GPCI_tool;
 
-    if (ti && ti->TGCI_toolBlock && (ti->TGCI_toolboxFeatures & PF_TOOL))
-        PressButton(ToolButton(ti->TGCI_toolBlock, t), t == tool, t);
+    if (controlInstance && controlInstance->TGCI_toolBlock && (controlInstance->TGCI_toolboxFeatures & FEATURE_TOOL))
+        PressButton(ToolButton(controlInstance->TGCI_toolBlock, groupTool), groupTool == tool, groupTool);
 }
 
 #pragma code_seg()

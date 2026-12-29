@@ -1,10 +1,10 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gteil.goh  -  Blatt lesen: Bretter, Oeffnungen, Moebel;
  *                           Zuschnitt der Bretter berechnen
  *
- *  Das Programm fuehrt keine eigene Liste: Analyse() liest jedesmal neu
+ *  Das Programm fuehrt keine eigene Liste: AnalysePlan() liest jedesmal neu
  *  vom Blatt. Darum stimmen Bastelheft, 3D-Bild und Pruefung auch, nachdem
  *  Teile mit den GeoDraw-Werkzeugen verschoben, kopiert, gruppiert oder
  *  geloescht wurden.
@@ -19,145 +19,168 @@
 /* Abbildung eines Objekts: Punkt (x,y) seiner eigenen Koordinaten liegt
  * bei c + x * (e11,e12) + y * (e21,e22) */
 typedef struct {
-    WWFixedAsDWord e11, e12, e21, e22;
-    FPt c;
-    WWFixedAsDWord w, h;
-} Trans;
+    WWFixedAsDWord matrix11, matrix12, matrix21, matrix22;
+    FixedPoint center;
+    WWFixedAsDWord width, height;
+} PlanTransform;
 
-/* Lage, Groesse und Matrix eines Objekts lesen */
+/* Lage, Groesse und Matrix eines Objekts in transform lesen. Der
+ * Block wird nur fuer das Kopieren gesperrt; danach stehen alle
+ * Werte in der eigenen Struktur und bleiben gueltig. */
 static void
-GetTrans(optr o, Trans *t)
+ReadTransform(optr object, PlanTransform *transform)
 {
-    ObjectTransform *q;
-    GrObjInstance   *gi;
+    ObjectTransform *objectTransform;
+    GrObjInstance   *objectInstance;
 
-    ObjLockObjBlock(OptrToHandle(o));
-    gi = ObjDerefGrObj(o);
-    q = LMemDeref(ConstructOptr(OptrToHandle(o), gi->GOI_normalTransform));
-    t->e11 = WW(q->OT_transform.GTM_e11);
-    t->e12 = WW(q->OT_transform.GTM_e12);
-    t->e21 = WW(q->OT_transform.GTM_e21);
-    t->e22 = WW(q->OT_transform.GTM_e22);
-    t->c.x = ((dword) q->OT_center.PDF_x.DWF_int << 16) | q->OT_center.PDF_x.DWF_frac;
-    t->c.y = ((dword) q->OT_center.PDF_y.DWF_int << 16) | q->OT_center.PDF_y.DWF_frac;
-    t->w = WW(q->OT_width);
-    t->h = WW(q->OT_height);
-    MemUnlock(OptrToHandle(o));
+    ObjLockObjBlock(OptrToHandle(object));
+    objectInstance = ObjDerefGrObj(object);
+    objectTransform = LMemDeref(ConstructOptr(OptrToHandle(object), objectInstance->GOI_normalTransform));
+    transform->matrix11 = FixedAsDWord(objectTransform->OT_transform.GTM_e11);
+    transform->matrix12 = FixedAsDWord(objectTransform->OT_transform.GTM_e12);
+    transform->matrix21 = FixedAsDWord(objectTransform->OT_transform.GTM_e21);
+    transform->matrix22 = FixedAsDWord(objectTransform->OT_transform.GTM_e22);
+    transform->center.x = ((dword) objectTransform->OT_center.PDF_x.DWF_int << 16) | objectTransform->OT_center.PDF_x.DWF_frac;
+    transform->center.y = ((dword) objectTransform->OT_center.PDF_y.DWF_int << 16) | objectTransform->OT_center.PDF_y.DWF_frac;
+    transform->width = FixedAsDWord(objectTransform->OT_width);
+    transform->height = FixedAsDWord(objectTransform->OT_height);
+    MemUnlock(OptrToHandle(object));
 }
 
-/* Vektor (x,y) mit der Matrix von t abbilden */
+/* Vektor (vectorX, vectorY) mit der Matrix von transform abbilden:
+ * Ergebnis ist vectorX mal erste Spalte plus vectorY mal zweite
+ * Spalte der Matrix (siehe PlanTransform oben), ohne die Mitte. */
 static void
-MapVec(Trans *t, WWFixedAsDWord x, WWFixedAsDWord y, FPt *r)
+MapVector(PlanTransform *transform, WWFixedAsDWord vectorX, WWFixedAsDWord vectorY, FixedPoint *resultPoint)
 {
-    r->x = GrMulWWFixed(x, t->e11) + GrMulWWFixed(y, t->e21);
-    r->y = GrMulWWFixed(x, t->e12) + GrMulWWFixed(y, t->e22);
+    resultPoint->x = GrMulWWFixed(vectorX, transform->matrix11) + GrMulWWFixed(vectorY, transform->matrix21);
+    resultPoint->y = GrMulWWFixed(vectorX, transform->matrix12) + GrMulWWFixed(vectorY, transform->matrix22);
 }
 
-/* Kind einer Gruppe: aus Kind- und Gruppenabbildung eine machen */
+/* Kind einer Gruppe: aus Kind- und Gruppenabbildung eine machen.
+ * Beide Matrixzeilen und die Kindmitte werden durch die
+ * Gruppenabbildung geschickt; Breite und Hoehe des Kindes bleiben,
+ * weil sie in seinen eigenen Koordinaten gelten. Ergebnis steht
+ * wieder in childTransform. */
 static void
-Compose(Trans *child, Trans *group)
+ComposeTransform(PlanTransform *childTransform, PlanTransform *groupTransform)
 {
-    FPt a, b, c;
+    FixedPoint mappedFirstRow, mappedSecondRow, mappedCenter;
 
-    MapVec(group, child->e11, child->e12, &a);
-    MapVec(group, child->e21, child->e22, &b);
-    MapVec(group, child->c.x, child->c.y, &c);
-    child->e11 = a.x; child->e12 = a.y;
-    child->e21 = b.x; child->e22 = b.y;
-    child->c.x = group->c.x + c.x;
-    child->c.y = group->c.y + c.y;
+    MapVector(groupTransform, childTransform->matrix11, childTransform->matrix12, &mappedFirstRow);
+    MapVector(groupTransform, childTransform->matrix21, childTransform->matrix22, &mappedSecondRow);
+    MapVector(groupTransform, childTransform->center.x, childTransform->center.y, &mappedCenter);
+    childTransform->matrix11 = mappedFirstRow.x; childTransform->matrix12 = mappedFirstRow.y;
+    childTransform->matrix21 = mappedSecondRow.x; childTransform->matrix22 = mappedSecondRow.y;
+    childTransform->center.x = groupTransform->center.x + mappedCenter.x;
+    childTransform->center.y = groupTransform->center.y + mappedCenter.y;
 }
 
-/* Mitte und Ausdehnung einer Form in Millimetern (waagrecht, senkrecht).
- * Gedrehte Stuecke bekommen das umschliessende Rechteck. */
+/* Mitte und Ausdehnung einer Form in Millimetern (waagrecht,
+ * senkrecht) in centerXMm/centerYMm und widthMm/heightMm schreiben.
+ * Gedrehte Stuecke bekommen das umschliessende Rechteck: Breite und
+ * Hoehe sind die Summen der Betraege beider abgebildeten Achsen. */
 static void
-MapBox(Trans *t, sdword *x, sdword *y, sdword *w, sdword *h)
+MapBoundingBox(PlanTransform *transform, sdword *centerXMm, sdword *centerYMm, sdword *widthMm, sdword *heightMm)
 {
-    FPt a, b;
+    FixedPoint widthVector, heightVector;
 
-    MapVec(t, t->w, 0, &a);
-    MapVec(t, 0, t->h, &b);
-    *x = MmFromPt(t->c.x);
-    *y = MmFromPt(t->c.y);
-    *w = MmFromPt(AbsW(a.x) + AbsW(b.x));
-    *h = MmFromPt(AbsW(a.y) + AbsW(b.y));
+    MapVector(transform, transform->width, 0, &widthVector);
+    MapVector(transform, 0, transform->height, &heightVector);
+    *centerXMm = MmFromPoints(transform->center.x);
+    *centerYMm = MmFromPoints(transform->center.y);
+    *widthMm = MmFromPoints(AbsoluteFixed(widthVector.x) + AbsoluteFixed(heightVector.x));
+    *heightMm = MmFromPoints(AbsoluteFixed(widthVector.y) + AbsoluteFixed(heightVector.y));
 }
 
-/* eine Form mit Marke eintragen; t ist ihre Abbildung auf das Blatt */
+/* Eine Form mit Marke eintragen; transform ist ihre Abbildung auf
+ * das Blatt. Moebel (MARK_SYMBOL) kommen mit Mitte und Ausdehnung
+ * nach pieces[], Oeffnungen (MARK_OPENING) nach opens[]; bei ihnen
+ * steckt in markId Art mal OPENING_KIND_FACTOR plus Breite in cm,
+ * darum Teilen und Rest. boardIndex 0xffff heisst: noch keinem Brett
+ * zugeordnet (AssignOpenings). Volle Listen werden still gekappt. */
 static void
-AddMarked(word m, word id, Trans *t)
+AddMarkedObject(word objectMark, word markId, PlanTransform *transform)
 {
-    Piece *p;
-    Opening *q;
-    FPt v;
+    Piece *piece;
+    Opening *opening;
+    FixedPoint widthVector;
 
-    if (m == MARK_SYMBOL && id < NSYM && nPieces < MAXPIECE) {
-        p = &pieces[nPieces++];
-        p->id = id;
-        MapBox(t, &p->x, &p->y, &p->w, &p->h);
+    if (objectMark == MARK_SYMBOL && markId < CATALOG_COUNT && pieceCount < PIECE_MAX) {
+        piece = &pieces[pieceCount++];
+        piece->catalogId = markId;
+        MapBoundingBox(transform, &piece->centerXMm, &piece->centerYMm, &piece->widthMm, &piece->heightMm);
     }
-    if (m == MARK_OPENING && nOpens < MAXOPEN) {
-        q = &opens[nOpens++];
-        q->x = MmFromPt(t->c.x);
-        q->y = MmFromPt(t->c.y);
-        MapVec(t, t->w, 0, &v);                 /* w liegt laengs des Bretts */
-        q->len = (word) MmFromPt(Hypot(v.x, v.y));
-        q->kind = (byte) (id / OPEN_KIND);
-        q->across = DollMm(id % OPEN_KIND);
-        q->board = 0xffff;
+    if (objectMark == MARK_OPENING && openingCount < OPENING_MAX) {
+        opening = &opens[openingCount++];
+        opening->centerXMm = MmFromPoints(transform->center.x);
+        opening->centerYMm = MmFromPoints(transform->center.y);
+        MapVector(transform, transform->width, 0, &widthVector);                 /* w liegt laengs des Bretts */
+        opening->length = (word) MmFromPoints(VectorLength(widthVector.x, widthVector.y));
+        opening->openingKind = (byte) (markId / OPENING_KIND_FACTOR);
+        opening->depthWidthMm = DollScaleMm(markId % OPENING_KIND_FACTOR);
+        opening->boardIndex = 0xffff;
     }
 }
 
 /***********************************************************************
- *              CollectObj
+ *              CollectObject
  ***********************************************************************
  * ZWECK:       Ein Objekt des Blatts untersuchen; Gruppen, die der
  *              Benutzer aus mehreren Stuecken gebildet hat, werden bis in
  *              die vierte Ebene durchsucht.
- * PARAMETER:   o      Objekt
- *              outer  Abbildung der umgebenden Gruppe oder NULL
- *              depth  Schachtelungstiefe
+ * PARAMETER:   object         Objekt des Blatts
+ *              outerTransform Abbildung der umgebenden Gruppe oder
+ *                             NULL auf der obersten Ebene
+ *              depth          Schachtelungstiefe (Abbruch bei 4)
+ * VORGEHEN:    Einzelform direkt eintragen; bei einer Gruppe zaehlt
+ *              die erste Form, wenn sie Marke traegt (so sind Moebel
+ *              und Oeffnungen gebaut), Mass- und Leitungsgruppen
+ *              werden uebergangen, sonst wird in die Kinder
+ *              abgestiegen.
  ***********************************************************************/
 static void
-CollectObj(optr o, Trans *outer, word depth)
+CollectObject(optr object, PlanTransform *outerTransform, word depth)
 {
-    Trans t, k;
-    optr  child;
-    word  id, m;
+    PlanTransform transform, childTransform;
+    optr  childObject;
+    word  catalogId, objectMark;
     WWFixedAsDWord width;
 
-    if (!IsClass(o, (ClassStruct *) &GroupClass)) {
-        m = GetMark(o, &id, &width);
-        if (m != MARK_SYMBOL && m != MARK_OPENING) return;
-        GetTrans(o, &t);
-        if (outer) Compose(&t, outer);
-        AddMarked(m, id, &t);
+    if (!ObjectIsClass(object, (ClassStruct *) &GroupClass)) {
+        objectMark = ReadObjectMark(object, &catalogId, &width);
+        if (objectMark != MARK_SYMBOL && objectMark != MARK_OPENING) return;
+        ReadTransform(object, &transform);
+        if (outerTransform) ComposeTransform(&transform, outerTransform);
+        AddMarkedObject(objectMark, catalogId, &transform);
         return;
     }
-    child = FirstChild(o, TRUE);
-    if (!child) return;
-    GetTrans(o, &t);
-    if (outer) Compose(&t, outer);
-    m = IsClass(child, (ClassStruct *) &GroupClass) ? 0 : GetMark(child, &id, &width);
-    if (m == MARK_DIM || m == MARK_WIRE) return;
-    if (m == MARK_SYMBOL || m == MARK_OPENING) {
-        GetTrans(child, &k);                    /* nur die erste Form zaehlt */
-        Compose(&k, &t);
-        AddMarked(m, id, &k);
+    childObject = FirstChildObject(object, TRUE);
+    if (!childObject) return;
+    ReadTransform(object, &transform);
+    if (outerTransform) ComposeTransform(&transform, outerTransform);
+    objectMark = ObjectIsClass(childObject, (ClassStruct *) &GroupClass) ? 0 : ReadObjectMark(childObject, &catalogId, &width);
+    if (objectMark == MARK_DIM || objectMark == MARK_WIRE) return;
+    if (objectMark == MARK_SYMBOL || objectMark == MARK_OPENING) {
+        ReadTransform(childObject, &childTransform);                    /* nur die erste Form zaehlt */
+        ComposeTransform(&childTransform, &transform);
+        AddMarkedObject(objectMark, catalogId, &childTransform);
         return;
     }
     if (depth >= 4) return;
-    for (; child; child = NextChild(child)) CollectObj(child, &t, depth + 1);
+    for (; childObject; childObject = NextChildObject(childObject)) CollectObject(childObject, &transform, depth + 1);
 }
 
-/* Moebel und Oeffnungen des Blatts nach pieces[] und opens[] holen */
+/* Moebel und Oeffnungen des Blatts nach pieces[] und opens[] holen.
+ * Beide Listen werden vorher geleert; der Stand ist danach der des
+ * Blatts in diesem Augenblick. */
 static void
 CollectPieces(void)
 {
-    optr o;
+    optr object;
 
-    nPieces = nOpens = 0;
-    for (o = FirstChild(gBody, FALSE); o; o = NextChild(o)) CollectObj(o, NULL, 0);
+    pieceCount = openingCount = 0;
+    for (object = FirstChildObject(activeBody, FALSE); object; object = NextChildObject(object)) CollectObject(object, NULL, 0);
 }
 
 /***********************************************************************
@@ -166,57 +189,68 @@ CollectPieces(void)
 #define TOL         3           /* mm: so genau muessen Kanten passen */
 
 static void
-DelBoard(word i)
+/* Brett boardIndex aus boards[] entfernen: alle folgenden Bretter
+ * ruecken um einen Platz vor, boardCount sinkt um 1. Die
+ * Reihenfolge der uebrigen Bretter bleibt erhalten. */
+DeleteBoard(word boardIndex)
 {
-    nBoards--;
-    for (; i < nBoards; i++) boards[i] = boards[i + 1];
+    boardCount--;
+    for (; boardIndex < boardCount; boardIndex++) boards[boardIndex] = boards[boardIndex + 1];
 }
 
-/* Laenge der Mittellinie */
+/* Laenge der Mittellinie in Millimetern. Waagrecht und senkrecht
+ * ist sie der blosse Abstand; schraeg hilft der Satz des Pythagoras
+ * mit ganzzahliger Wurzel (IntegerRootMm), ohne Gleitkomma. */
 static sdword
-BoardLen(Board *b)
+BoardLengthMm(Board *board)
 {
-    sdword dx = b->x1 - b->x0, dy = b->y1 - b->y0;
+    sdword deltaX = board->x1 - board->x0, deltaY = board->y1 - board->y0;
 
-    if (!dy) return dx;
-    if (!dx) return dy;
-    return RootL((dword) (dx * dx) + (dword) (dy * dy));
+    if (!deltaY) return deltaX;
+    if (!deltaX) return deltaY;
+    return IntegerRootMm((dword) (deltaX * deltaX) + (dword) (deltaY * deltaY));
 }
 
-/* walls[] nach boards[] umrechnen und nach Richtung einteilen */
+/* walls[] nach boards[] umrechnen (Blattpunkte zu Millimetern) und
+ * nach Richtung einteilen. Fast waagrechte oder senkrechte Bretter
+ * (Abweichung hoechstens 2 mm, Herkunft der Toleranz nicht
+ * dokumentiert) werden gerade gerueckt und auf ihre Mittellinie
+ * gemittelt; Bretter unter 5 mm Laenge und Dicke 0 werden verworfen
+ * beziehungsweise auf 1 mm gesetzt. Danach laeuft jedes Brett von
+ * links nach rechts, senkrechte von oben nach unten. */
 static void
 MakeBoards(void)
 {
     word   i;
-    Board  *b;
-    sdword t;
+    Board  *board;
+    sdword swapValue;
 
-    nBoards = 0;
-    for (i = 0; i < nWalls; i++) {
-        b = &boards[nBoards];
-        b->x0 = MmFromPt(walls[i].a.x);
-        b->y0 = MmFromPt(walls[i].a.y);
-        b->x1 = MmFromPt(walls[i].b.x);
-        b->y1 = MmFromPt(walls[i].b.y);
-        b->th = (word) MmFromPt(walls[i].th);
-        b->e0 = b->e1 = 0;
-        b->part = 0;
-        if (!b->th) b->th = 1;
-        if (AbsL(b->y1 - b->y0) <= 2) {
-            b->dir = BD_HORIZ;
-            b->y0 = b->y1 = (b->y0 + b->y1) / 2;
-        } else if (AbsL(b->x1 - b->x0) <= 2) {
-            b->dir = BD_VERT;
-            b->x0 = b->x1 = (b->x0 + b->x1) / 2;
+    boardCount = 0;
+    for (i = 0; i < wallCount; i++) {
+        board = &boards[boardCount];
+        board->x0 = MmFromPoints(walls[i].start.x);
+        board->y0 = MmFromPoints(walls[i].start.y);
+        board->x1 = MmFromPoints(walls[i].end.x);
+        board->y1 = MmFromPoints(walls[i].end.y);
+        board->thickness = (word) MmFromPoints(walls[i].thickness);
+        board->startAllowanceMm = board->endAllowanceMm = 0;
+        board->partIndex = 0;
+        if (!board->thickness) board->thickness = 1;
+        if (AbsoluteMm(board->y1 - board->y0) <= 2) {
+            board->directionKind = BOARD_HORIZONTAL;
+            board->y0 = board->y1 = (board->y0 + board->y1) / 2;
+        } else if (AbsoluteMm(board->x1 - board->x0) <= 2) {
+            board->directionKind = BOARD_VERTICAL;
+            board->x0 = board->x1 = (board->x0 + board->x1) / 2;
         } else {
-            b->dir = BD_SLANT;
+            board->directionKind = BOARD_SLANTED;
         }
         /* von links nach rechts, senkrechte von oben nach unten */
-        if (b->x0 > b->x1 || (b->dir == BD_VERT && b->y0 > b->y1)) {
-            t = b->x0; b->x0 = b->x1; b->x1 = t;
-            t = b->y0; b->y0 = b->y1; b->y1 = t;
+        if (board->x0 > board->x1 || (board->directionKind == BOARD_VERTICAL && board->y0 > board->y1)) {
+            swapValue = board->x0; board->x0 = board->x1; board->x1 = swapValue;
+            swapValue = board->y0; board->y0 = board->y1; board->y1 = swapValue;
         }
-        if (BoardLen(b) >= 5) nBoards++;
+        if (BoardLengthMm(board) >= 5) boardCount++;
     }
 }
 
@@ -232,57 +266,66 @@ static void
 MergeBoards(void)
 {
     word    i, j;
-    Board   *a, *b;
-    Boolean hit;
+    Board   *firstBoard, *board;
+    Boolean boardsTouch;
 
-    for (i = 0; i < nBoards; i++) {
-        a = &boards[i];
-        for (j = i + 1; j < nBoards; ) {
-            b = &boards[j];
-            hit = FALSE;
-            if (a->dir == b->dir && AbsL((sdword) a->th - b->th) <= 1) {
-                if (a->dir == BD_HORIZ)
-                    hit = AbsL(a->y0 - b->y0) <= TOL && a->x1 >= b->x0 - TOL && b->x1 >= a->x0 - TOL;
-                else if (a->dir == BD_VERT)
-                    hit = AbsL(a->x0 - b->x0) <= TOL && a->y1 >= b->y0 - TOL && b->y1 >= a->y0 - TOL;
+    for (i = 0; i < boardCount; i++) {
+        firstBoard = &boards[i];
+        for (j = i + 1; j < boardCount; ) {
+            board = &boards[j];
+            boardsTouch = FALSE;
+            if (firstBoard->directionKind == board->directionKind && AbsoluteMm((sdword) firstBoard->thickness - board->thickness) <= 1) {
+                if (firstBoard->directionKind == BOARD_HORIZONTAL)
+                    boardsTouch = AbsoluteMm(firstBoard->y0 - board->y0) <= TOL && firstBoard->x1 >= board->x0 - TOL && board->x1 >= firstBoard->x0 - TOL;
+                else if (firstBoard->directionKind == BOARD_VERTICAL)
+                    boardsTouch = AbsoluteMm(firstBoard->x0 - board->x0) <= TOL && firstBoard->y1 >= board->y0 - TOL && board->y1 >= firstBoard->y0 - TOL;
                 else
-                    hit = AbsL(a->x0 - b->x0) <= TOL && AbsL(a->y0 - b->y0) <= TOL &&
-                          AbsL(a->x1 - b->x1) <= TOL && AbsL(a->y1 - b->y1) <= TOL;
+                    boardsTouch = AbsoluteMm(firstBoard->x0 - board->x0) <= TOL && AbsoluteMm(firstBoard->y0 - board->y0) <= TOL &&
+                          AbsoluteMm(firstBoard->x1 - board->x1) <= TOL && AbsoluteMm(firstBoard->y1 - board->y1) <= TOL;
             }
-            if (!hit) { j++; continue; }
-            if (a->dir == BD_HORIZ) {
-                if (b->x0 < a->x0) a->x0 = b->x0;
-                if (b->x1 > a->x1) a->x1 = b->x1;
-            } else if (a->dir == BD_VERT) {
-                if (b->y0 < a->y0) a->y0 = b->y0;
-                if (b->y1 > a->y1) a->y1 = b->y1;
+            /* boardsTouch heisst: gleiche Richtung, Dicke hoechstens
+             * 1 mm verschieden und Linien beziehungsweise Enden
+             * innerhalb von TOL. Dann waechst das erste Brett auf die
+             * aeussersten Enden, das zweite wird geloescht und die
+             * Pruefung beginnt fuer dieses Brett von vorn, weil es
+             * nun laenger ist und neue Nachbarn beruehren kann. */
+            if (!boardsTouch) { j++; continue; }
+            if (firstBoard->directionKind == BOARD_HORIZONTAL) {
+                if (board->x0 < firstBoard->x0) firstBoard->x0 = board->x0;
+                if (board->x1 > firstBoard->x1) firstBoard->x1 = board->x1;
+            } else if (firstBoard->directionKind == BOARD_VERTICAL) {
+                if (board->y0 < firstBoard->y0) firstBoard->y0 = board->y0;
+                if (board->y1 > firstBoard->y1) firstBoard->y1 = board->y1;
             }
-            DelBoard(j);
-            j = i + 1;                          /* a ist laenger: neu pruefen */
+            DeleteBoard(j);
+            j = i + 1;                          /* erstes Brett ist laenger: neu pruefen */
         }
     }
 }
 
-/* Kreuzen sich zwei Bretter, geht das waagrechte durch; das senkrechte
- * wird dort geteilt. */
+/* Kreuzen sich zwei Bretter, geht das waagrechte durch; das
+ * senkrechte wird dort geteilt: Das untere Stueck kommt als neues
+ * Brett ans Ende der Liste, das obere endet an der Kreuzung. TOL
+ * laesst kleine Ungenauigkeiten an den Enden zu; ist die Liste voll
+ * (WALL_MAX), wird nicht mehr geteilt. */
 static void
 SplitBoards(void)
 {
     word  i, j;
-    Board *v, *h;
+    Board *verticalBoard, *horizontalBoard;
 
-    for (i = 0; i < nBoards; i++) {
-        v = &boards[i];
-        if (v->dir != BD_VERT) continue;
-        for (j = 0; j < nBoards; j++) {
-            h = &boards[j];
-            if (h->dir != BD_HORIZ || nBoards >= MAXWALL) continue;
-            if (h->x0 >= v->x0 - TOL || h->x1 <= v->x0 + TOL) continue;
-            if (v->y0 >= h->y0 - TOL || v->y1 <= h->y0 + TOL) continue;
-            boards[nBoards] = *v;               /* unteres Stueck, neu */
-            boards[nBoards].y0 = h->y0;
-            nBoards++;
-            v->y1 = h->y0;
+    for (i = 0; i < boardCount; i++) {
+        verticalBoard = &boards[i];
+        if (verticalBoard->directionKind != BOARD_VERTICAL) continue;
+        for (j = 0; j < boardCount; j++) {
+            horizontalBoard = &boards[j];
+            if (horizontalBoard->directionKind != BOARD_HORIZONTAL || boardCount >= WALL_MAX) continue;
+            if (horizontalBoard->x0 >= verticalBoard->x0 - TOL || horizontalBoard->x1 <= verticalBoard->x0 + TOL) continue;
+            if (verticalBoard->y0 >= horizontalBoard->y0 - TOL || verticalBoard->y1 <= horizontalBoard->y0 + TOL) continue;
+            boards[boardCount] = *verticalBoard;               /* unteres Stueck, neu */
+            boards[boardCount].y0 = horizontalBoard->y0;
+            boardCount++;
+            verticalBoard->y1 = horizontalBoard->y0;
         }
     }
 }
@@ -290,8 +333,12 @@ SplitBoards(void)
 /***********************************************************************
  *              EndCut
  ***********************************************************************
- * ZWECK:       Gezeichnet wird bis zur Mitte des Nachbarbretts. Wie viel
- *              ist am Ende (x,y) von boards[i] zuzugeben oder abzuziehen?
+ * ZWECK:       Gezeichnet wird bis zur Mitte des Nachbarbretts. Wie
+ *              viel ist am Ende (endXMm, endYMm) von
+ *              boards[boardIndex] zuzugeben oder abzuziehen?
+ * RUECKGABE:   Zuschlag in Millimetern, negativ heisst kuerzer; ein
+ *              stumpfes Auftreffen entscheidet sofort (return), eine
+ *              Ecke wird nur vorgemerkt, falls kein Stumpf folgt
  * REGELN:      - stoesst es stumpf auf ein durchgehendes Brett: minus
  *                dessen halbe Dicke,
  *              - Ecke: die senkrechte Wand geht durch (plus halbe Dicke),
@@ -300,233 +347,272 @@ SplitBoards(void)
  *              - freies Ende: bleibt.
  ***********************************************************************/
 static sword
-EndCut(word i, sdword x, sdword y)
+EndCut(word boardIndex, sdword endXMm, sdword endYMm)
 {
     word   j;
-    Board  *a = &boards[i], *b;
-    sdword n, off, half;
-    sword  res = 0;
+    Board  *board = &boards[boardIndex], *neighborBoard;
+    sdword roofHeightAtX, offsetMm, halfThickness;
+    sword  resultValue = 0;
 
-    for (j = 0; j < nBoards; j++) {
-        b = &boards[j];
-        if (j == i) continue;
-        half = (b->th + 1) / 2;
+    for (j = 0; j < boardCount; j++) {
+        neighborBoard = &boards[j];
+        if (j == boardIndex) continue;
+        halfThickness = (neighborBoard->thickness + 1) / 2;
         /* Ecke: Ende trifft Ende */
-        if ((AbsL(b->x0 - x) <= TOL && AbsL(b->y0 - y) <= TOL) ||
-            (AbsL(b->x1 - x) <= TOL && AbsL(b->y1 - y) <= TOL)) {
-            if (a->dir == BD_HORIZ && b->dir == BD_VERT) res = -(sword) half;
-            if (a->dir == BD_VERT && b->dir == BD_HORIZ) res = (sword) half;
+        if ((AbsoluteMm(neighborBoard->x0 - endXMm) <= TOL && AbsoluteMm(neighborBoard->y0 - endYMm) <= TOL) ||
+            (AbsoluteMm(neighborBoard->x1 - endXMm) <= TOL && AbsoluteMm(neighborBoard->y1 - endYMm) <= TOL)) {
+            if (board->directionKind == BOARD_HORIZONTAL && neighborBoard->directionKind == BOARD_VERTICAL) resultValue = -(sword) halfThickness;
+            if (board->directionKind == BOARD_VERTICAL && neighborBoard->directionKind == BOARD_HORIZONTAL) resultValue = (sword) halfThickness;
             continue;
         }
-        /* stumpf auf die Flaeche von b */
-        if (b->dir == BD_HORIZ) {
-            if (a->dir != BD_HORIZ && AbsL(b->y0 - y) <= half + 2 && x > b->x0 && x < b->x1)
-                return -(sword) half;
-        } else if (b->dir == BD_VERT) {
-            if (a->dir != BD_VERT && AbsL(b->x0 - x) <= half + 2 && y > b->y0 && y < b->y1)
-                return -(sword) half;
-        } else if (x > b->x0 && x < b->x1) {
-            /* Dach: n = Hoehe der Dachlinie an der Stelle x */
-            n = b->y0 + (b->y1 - b->y0) * (x - b->x0) / (b->x1 - b->x0);
-            off = half * BoardLen(b) / (b->x1 - b->x0);
-            if (a->dir != BD_SLANT && AbsL(n - y) <= off + 2) return -(sword) off;
+        /* stumpf auf die Flaeche des Nachbarbretts */
+        if (neighborBoard->directionKind == BOARD_HORIZONTAL) {
+            if (board->directionKind != BOARD_HORIZONTAL && AbsoluteMm(neighborBoard->y0 - endYMm) <= halfThickness + 2 && endXMm > neighborBoard->x0 && endXMm < neighborBoard->x1)
+                return -(sword) halfThickness;
+        } else if (neighborBoard->directionKind == BOARD_VERTICAL) {
+            if (board->directionKind != BOARD_VERTICAL && AbsoluteMm(neighborBoard->x0 - endXMm) <= halfThickness + 2 && endYMm > neighborBoard->y0 && endYMm < neighborBoard->y1)
+                return -(sword) halfThickness;
+        } else if (endXMm > neighborBoard->x0 && endXMm < neighborBoard->x1) {
+            /* Dachlinie an der Stelle endXMm: Hoehe durch Dreisatz
+             * zwischen den Enden; offsetMm rechnet die halbe Dicke
+             * von senkrecht zur Dachflaeche auf senkrecht um
+             * (Faktor Laenge durch waagrechten Abstand). Die +2 mm
+             * sind dieselbe Art Toleranz wie TOL. */
+            /* Dach: roofHeightAtX ist die Hoehe der Dachlinie an
+             * der Stelle endXMm */
+            roofHeightAtX = neighborBoard->y0 + (neighborBoard->y1 - neighborBoard->y0) * (endXMm - neighborBoard->x0) / (neighborBoard->x1 - neighborBoard->x0);
+            offsetMm = halfThickness * BoardLengthMm(neighborBoard) / (neighborBoard->x1 - neighborBoard->x0);
+            if (board->directionKind != BOARD_SLANTED && AbsoluteMm(roofHeightAtX - endYMm) <= offsetMm + 2) return -(sword) offsetMm;
         }
     }
-    return res;
+    return resultValue;
 }
 
-/* Laenge eines Bretts nach dem Zuschnitt */
+/* Laenge eines Bretts nach dem Zuschnitt: Mittellinie plus Zuschlag
+ * an Anfang und Ende aus EndCut (kann kleiner oder groesser sein). */
 static sdword
-CutLen(Board *b)
+CutLen(Board *board)
 {
-    return BoardLen(b) + b->e0 + b->e1;
+    return BoardLengthMm(board) + board->startAllowanceMm + board->endAllowanceMm;
 }
 
-/* Klassen vergeben und den Umriss des Hauses bestimmen */
+/* Klassen vergeben und den Umriss des Hauses bestimmen. Erster
+ * Durchlauf: aeusserste senkrechte Bretter (leftmostXMm,
+ * rightmostXMm), unterstes und oberstes waagrechtes Brett (baseYMm,
+ * topYMm, y waechst auf dem Blatt nach unten) und der Gesamtrahmen
+ * in houseMinXMm und Geschwistern; 0x7fffffff und sein Negatives
+ * sind Startwerte ausserhalb jedes echten Masses. Der Rahmen waechst
+ * danach um die halbe Dicke des ersten Bretts. Zweiter Durchlauf:
+ * schraeg ist Dach, aussen ist Aussenwand, sonst Innenwand, Boden,
+ * Grundplatte oder bei Flachdach Dach. temporaryMm haelt nachein-
+ * ander obere und untere Kante und zuletzt die halbe Dicke. */
 static void
 ClassifyBoards(void)
 {
     word   i;
-    Board  *b;
-    sdword vl = 0x7fffffff, vr = -0x7fffffff, base = -0x7fffffff, top = 0x7fffffff, t;
+    Board  *board;
+    sdword leftmostXMm = 0x7fffffff, rightmostXMm = -0x7fffffff, baseYMm = -0x7fffffff, topYMm = 0x7fffffff, temporaryMm;
 
-    hX0 = hY0 = 0x7fffffff;
-    hX1 = hY1 = -0x7fffffff;
-    hEave = 0x7fffffff;
-    hRoof = FALSE;
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        if (b->dir == BD_VERT) {
-            if (b->x0 < vl) vl = b->x0;
-            if (b->x0 > vr) vr = b->x0;
-        } else if (b->dir == BD_HORIZ) {
-            if (b->y0 > base) base = b->y0;
-            if (b->y0 < top) top = b->y0;
+    houseMinXMm = houseMinYMm = 0x7fffffff;
+    houseMaxXMm = houseMaxYMm = -0x7fffffff;
+    houseEaveYMm = 0x7fffffff;
+    houseHasSlantedRoof = FALSE;
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        if (board->directionKind == BOARD_VERTICAL) {
+            if (board->x0 < leftmostXMm) leftmostXMm = board->x0;
+            if (board->x0 > rightmostXMm) rightmostXMm = board->x0;
+        } else if (board->directionKind == BOARD_HORIZONTAL) {
+            if (board->y0 > baseYMm) baseYMm = board->y0;
+            if (board->y0 < topYMm) topYMm = board->y0;
         } else {
-            hRoof = TRUE;
+            houseHasSlantedRoof = TRUE;
         }
-        t = (b->y0 < b->y1) ? b->y0 : b->y1;
-        if (b->dir != BD_SLANT && t < hEave) hEave = t;
-        if (t < hY0) hY0 = t;
-        if (b->x0 < hX0) hX0 = b->x0;
-        if (b->x1 > hX1) hX1 = b->x1;
-        t = (b->y0 > b->y1) ? b->y0 : b->y1;
-        if (t > hY1) hY1 = t;
+        temporaryMm = (board->y0 < board->y1) ? board->y0 : board->y1;
+        if (board->directionKind != BOARD_SLANTED && temporaryMm < houseEaveYMm) houseEaveYMm = temporaryMm;
+        if (temporaryMm < houseMinYMm) houseMinYMm = temporaryMm;
+        if (board->x0 < houseMinXMm) houseMinXMm = board->x0;
+        if (board->x1 > houseMaxXMm) houseMaxXMm = board->x1;
+        temporaryMm = (board->y0 > board->y1) ? board->y0 : board->y1;
+        if (temporaryMm > houseMaxYMm) houseMaxYMm = temporaryMm;
     }
-    if (!nBoards) return;
-    t = boards[0].th / 2;
-    hX0 -= t; hX1 += t; hY0 -= t; hY1 += t;
-    if (hEave == 0x7fffffff) hEave = hY1; else hEave -= t;
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        switch (b->dir) {
-            case BD_SLANT: b->cls = BC_ROOF; break;
-            case BD_VERT:
-                b->cls = (b->x0 <= vl + TOL || b->x0 >= vr - TOL) ? BC_OUTER : BC_INNER;
+    if (!boardCount) return;
+    temporaryMm = boards[0].thickness / 2;
+    houseMinXMm -= temporaryMm; houseMaxXMm += temporaryMm; houseMinYMm -= temporaryMm; houseMaxYMm += temporaryMm;
+    if (houseEaveYMm == 0x7fffffff) houseEaveYMm = houseMaxYMm; else houseEaveYMm -= temporaryMm;
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        switch (board->directionKind) {
+            case BOARD_SLANTED: board->boardClass = BOARD_CLASS_ROOF; break;
+            case BOARD_VERTICAL:
+                board->boardClass = (board->x0 <= leftmostXMm + TOL || board->x0 >= rightmostXMm - TOL) ? BOARD_CLASS_OUTER : BOARD_CLASS_INNER;
                 break;
             default:
-                b->cls = BC_FLOOR;
-                if (b->y0 >= base - TOL) b->cls = BC_BASE;
-                else if (!hRoof && b->y0 <= top + TOL) b->cls = BC_ROOF;
+                board->boardClass = BOARD_CLASS_FLOOR;
+                if (board->y0 >= baseYMm - TOL) board->boardClass = BOARD_CLASS_BASE;
+                else if (!houseHasSlantedRoof && board->y0 <= topYMm + TOL) board->boardClass = BOARD_CLASS_ROOF;
         }
     }
 }
 
-/* Welches Brett traegt die Oeffnung? */
+/* Welches Brett traegt die Oeffnung? Fuer jedes Brett wird der
+ * Abstand der Oeffnungsmitte zur Brettlinie gerechnet (bei schraegen
+ * Brettern die Linienhoehe an dieser Stelle per Dreisatz); 9999
+ * heisst bewusst weit weg, wenn die Mitte laengs ausserhalb liegt.
+ * Das erste Brett mit Abstand hoechstens seiner Dicke gewinnt; ohne
+ * Treffer bleibt boardIndex auf 0xffff. */
 static void
 AssignOpenings(void)
 {
     word    i, j;
-    Opening *o;
-    Board   *b;
-    sdword  n;
+    Opening *opening;
+    Board   *board;
+    sdword  distanceMm;
 
-    for (i = 0; i < nOpens; i++) {
-        o = &opens[i];
-        for (j = 0; j < nBoards; j++) {
-            b = &boards[j];
-            if (b->dir == BD_VERT)
-                n = (o->y > b->y0 && o->y < b->y1) ? AbsL(o->x - b->x0) : 9999;
-            else if (o->x <= b->x0 || o->x >= b->x1)
-                n = 9999;
+    for (i = 0; i < openingCount; i++) {
+        opening = &opens[i];
+        for (j = 0; j < boardCount; j++) {
+            board = &boards[j];
+            if (board->directionKind == BOARD_VERTICAL)
+                distanceMm = (opening->centerYMm > board->y0 && opening->centerYMm < board->y1) ? AbsoluteMm(opening->centerXMm - board->x0) : 9999;
+            else if (opening->centerXMm <= board->x0 || opening->centerXMm >= board->x1)
+                distanceMm = 9999;
             else
-                n = AbsL(o->y - b->y0 - (b->y1 - b->y0) * (o->x - b->x0) / (b->x1 - b->x0));
-            if (n <= b->th) { o->board = j; break; }
+                distanceMm = AbsoluteMm(opening->centerYMm - board->y0 - (board->y1 - board->y0) * (opening->centerXMm - board->x0) / (board->x1 - board->x0));
+            if (distanceMm <= board->thickness) { opening->boardIndex = j; break; }
         }
     }
 }
 
-/* gleiche Bretter zu Teilen zusammenfassen; Bretter mit Oeffnungen
- * bekommen immer ein eigenes Teil */
+/* Gleiche Bretter zu Teilen zusammenfassen; Bretter mit Oeffnungen
+ * bekommen immer ein eigenes Teil, weil jede Oeffnung einzeln
+ * ausgesaegt wird. Gleich heisst: gleiche Klasse, gleiche Dicke und
+ * Zuschnittlaenge hoechstens 1 mm verschieden. Durchlauf je Klasse,
+ * damit die Teileliste nach Klassen geordnet ist. Ist parts[] voll
+ * (PART_MAX), zeigen weitere Bretter auf das letzte Teil. */
 static void
 MakeParts(void)
 {
-    word  i, j, k, cls, no;
-    Board *b;
-    sdword len;
+    word  i, j, openingIndex, chosenBoardClass, openingCountForBoard;
+    Board *board;
+    sdword cutLengthMm;
 
-    nParts = 0;
-    for (cls = 0; cls < NCLASS; cls++) {
-        for (i = 0; i < nBoards; i++) {
-            b = &boards[i];
-            if (b->cls != cls) continue;
-            len = CutLen(b);
-            for (no = 0, k = 0; k < nOpens; k++) if (opens[k].board == i) no++;
-            for (j = 0; j < nParts; j++)
-                if (!no && !parts[j].opens && parts[j].cls == cls && parts[j].th == b->th &&
-                    AbsL((sdword) parts[j].len - len) <= 1) break;
-            if (j == nParts) {
-                if (nParts == MAXPART) { b->part = MAXPART - 1; continue; }
-                nParts++;
-                parts[j].cls = (byte) cls;
-                parts[j].len = (word) len;
-                parts[j].th = b->th;
-                parts[j].n = 0;
-                parts[j].board = i;
-                parts[j].opens = no;
+    partCount = 0;
+    for (chosenBoardClass = 0; chosenBoardClass < BOARD_CLASS_COUNT; chosenBoardClass++) {
+        for (i = 0; i < boardCount; i++) {
+            board = &boards[i];
+            if (board->boardClass != chosenBoardClass) continue;
+            cutLengthMm = CutLen(board);
+            for (openingCountForBoard = 0, openingIndex = 0; openingIndex < openingCount; openingIndex++) if (opens[openingIndex].boardIndex == i) openingCountForBoard++;
+            for (j = 0; j < partCount; j++)
+                if (!openingCountForBoard && !parts[j].openingCount && parts[j].boardClass == chosenBoardClass && parts[j].thickness == board->thickness &&
+                    AbsoluteMm((sdword) parts[j].length - cutLengthMm) <= 1) break;
+            if (j == partCount) {
+                if (partCount == PART_MAX) { board->partIndex = PART_MAX - 1; continue; }
+                partCount++;
+                parts[j].boardClass = (byte) chosenBoardClass;
+                parts[j].length = (word) cutLengthMm;
+                parts[j].thickness = board->thickness;
+                parts[j].count = 0;
+                parts[j].boardIndex = i;
+                parts[j].openingCount = openingCountForBoard;
             }
-            parts[j].n++;
-            b->part = j;
+            parts[j].count++;
+            board->partIndex = j;
         }
     }
 }
 
 /***********************************************************************
- *              Analyse
+ *              AnalysePlan
  ***********************************************************************
  * ZWECK:       Blatt lesen und alles berechnen, was Bastelheft, 3D-Bild
  *              und Pruefung brauchen.
  * RUECKGABE:   FALSE, wenn kein Brett auf dem Blatt liegt
  ***********************************************************************/
 static Boolean
-Analyse(void)
+AnalysePlan(void)
 {
     word i;
 
-    LoadBody();
+    LoadBodySettings();
+    /* Reihenfolge: Einstellungen des Blatts laden, Waende und
+     * Stuecke frisch vom Blatt lesen, Bretter bilden, verschmelzen
+     * und teilen, Endzuschlaege rechnen, Klassen und Umriss
+     * bestimmen, Oeffnungen zuordnen und Teile zusammenfassen.
+     * analysisNeeded wird danach geloescht. */
     CollectWalls();
     CollectPieces();
     MakeBoards();
     MergeBoards();
     SplitBoards();
-    for (i = 0; i < nBoards; i++) {
-        boards[i].e0 = EndCut(i, boards[i].x0, boards[i].y0);
-        boards[i].e1 = EndCut(i, boards[i].x1, boards[i].y1);
+    for (i = 0; i < boardCount; i++) {
+        boards[i].startAllowanceMm = EndCut(i, boards[i].x0, boards[i].y0);
+        boards[i].endAllowanceMm = EndCut(i, boards[i].x1, boards[i].y1);
     }
     ClassifyBoards();
     AssignOpenings();
     MakeParts();
-    needAnalyse = FALSE;
-    return nBoards != 0;
+    analysisNeeded = FALSE;
+    return boardCount != 0;
 }
 
 /***********************************************************************
- *              FloorBelow / CeilAbove
+ *              FindFloorBelow / FindCeilingAbove
  ***********************************************************************
  * ZWECK:       Oberseite des naechsten Bodens unter dem Punkt bzw.
  *              Unterseite der naechsten Decke (auch Dach) darueber.
- * PARAMETER:   x, y  Punkt in mm
- *              res   bekommt die Hoehe y in mm
+ * PARAMETER:   pointXMm, pointYMm  Punkt in mm
+ *              resultValue  bekommt die Hoehe in mm, nur bei TRUE
+ * VORGEHEN:    Alle waagrechten Bretter unter dem Punkt pruefen und
+ *              die hoechste Oberseite behalten (candidateYMm); ein
+ *              Brett, dessen Mitte schon ueber dem Punkt liegt,
+ *              zaehlt nicht als Boden darunter.
  * RUECKGABE:   FALSE, wenn dort nichts ist
  ***********************************************************************/
 static Boolean
-FloorBelow(sdword x, sdword y, sdword *res)
+FindFloorBelow(sdword pointXMm, sdword pointYMm, sdword *resultValue)
 {
     word    i;
-    Boolean ok = FALSE;
-    Board   *b;
-    sdword  t;
+    Boolean found = FALSE;
+    Board   *board;
+    sdword  candidateYMm;
 
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        if (b->dir != BD_HORIZ || x < b->x0 || x > b->x1) continue;
-        t = b->y0 - b->th / 2;
-        if (b->y0 + b->th < y || (ok && t >= *res)) continue;
-        *res = t;
-        ok = TRUE;
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        if (board->directionKind != BOARD_HORIZONTAL || pointXMm < board->x0 || pointXMm > board->x1) continue;
+        candidateYMm = board->y0 - board->thickness / 2;
+        if (board->y0 + board->thickness < pointYMm || (found && candidateYMm >= *resultValue)) continue;
+        *resultValue = candidateYMm;
+        found = TRUE;
     }
-    return ok;
+    return found;
 }
 
 static Boolean
-CeilAbove(sdword x, sdword y, sdword *res)
+/* Gegenstueck zu FindFloorBelow: Unterseite der naechsten Decke
+ * oder Dachschraege ueber dem Punkt. Bei schraegen Brettern wird
+ * die Linienhoehe an dieser Stelle per Dreisatz gerechnet und die
+ * halbe Dicke (aufgerundet) dazugezaehlt; behalten wird die
+ * niedrigste Unterseite, die noch ueber dem Punkt liegt. */
+FindCeilingAbove(sdword pointXMm, sdword pointYMm, sdword *resultValue)
 {
     word    i;
-    Boolean ok = FALSE;
-    Board   *b;
-    sdword  t;
+    Boolean found = FALSE;
+    Board   *board;
+    sdword  candidateYMm;
 
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        if (b->dir == BD_VERT || x < b->x0 || x > b->x1) continue;
-        t = b->y0;
-        if (b->dir == BD_SLANT) t += (b->y1 - b->y0) * (x - b->x0) / (b->x1 - b->x0);
-        t += (b->th + 1) / 2;
-        if (t - b->th > y || (ok && t <= *res)) continue;
-        *res = t;
-        ok = TRUE;
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        if (board->directionKind == BOARD_VERTICAL || pointXMm < board->x0 || pointXMm > board->x1) continue;
+        candidateYMm = board->y0;
+        if (board->directionKind == BOARD_SLANTED) candidateYMm += (board->y1 - board->y0) * (pointXMm - board->x0) / (board->x1 - board->x0);
+        candidateYMm += (board->thickness + 1) / 2;
+        if (candidateYMm - board->thickness > pointYMm || (found && candidateYMm <= *resultValue)) continue;
+        *resultValue = candidateYMm;
+        found = TRUE;
     }
-    return ok;
+    return found;
 }
 
 #pragma code_seg()

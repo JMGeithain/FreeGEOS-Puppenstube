@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Puppenstube 1.0 fuer FreeGEOS
+ *  PROJEKT:   Puppenstube 1.0.4 fuer FreeGEOS
  *  DATEI:     gdrei.goh  -  3D-Ansicht des offenen Hauses
  *
  *  KOORDINATEN
@@ -10,7 +10,7 @@
  *
  *  VORGEHEN
  *    1. Jedes Brett und jedes Moebel ist ein Viereck in der x-z-Ebene,
- *       das sich von y0 bis y1 in die Tiefe erstreckt (Solid).
+ *       das sich von y0 bis y1 in die Tiefe erstreckt (Solid3d).
  *    2. Zuerst die Rueckwand, dann alle Koerper von hinten nach vorn:
  *       Zwischen zwei Koerpern, die sich nicht durchdringen, liegt immer
  *       eine Ebene. Was von ihr aus nicht auf der Seite des Auges
@@ -24,152 +24,193 @@
  *
  ***********************************************************************/
 
-#define MAXSOLID    170
-#define PROJ        4096L       /* Einheit der Projektion */
-#define NO_SYM      0xffff
+#define SOLID_MAX    170           /* hoechstens so viele Koerper */
+#define PROJECTION_UNIT        4096L       /* Einheit der Projektion: Bildkoordinaten
+                                         * sind PROJECTION_UNIT mal Richtung durch
+                                         * Entfernung, also ohne Gleitkomma */
+#define NO_CATALOG_ID      0xffff
 
 typedef struct {
-    sword  x[4], z[4];          /* Ecken, gegen den Uhrzeigersinn */
-    sword  y0, y1;              /* hinten, vorn */
-    word   id;                  /* Nummer in syms[] oder NO_SYM */
-    byte   col;                 /* Farbe der Seiten */
-    byte   top;                 /* Farbe der Oberseite */
-} Solid;
+    sword  cornerXMm[4], cornerZMm[4];          /* Ecken, gegen den Uhrzeigersinn */
+    sword  backYMm, frontYMm;              /* hinten, vorn */
+    word   catalogId;                  /* Nummer in catalogPieces[] oder NO_CATALOG_ID */
+    byte   sideColor;                 /* Farbe der Seiten */
+    byte   topColor;                 /* Farbe der Oberseite */
+} Solid3d;
 
-static Solid  solid[MAXSOLID];
-static word   nSolid;
-static byte   before[MAXSOLID][(MAXSOLID + 7) / 8];     /* Bit j von i:
+static Solid3d  solids3d[SOLID_MAX];
+static word   solidCount;
+static byte   mustDrawBefore[SOLID_MAX][(SOLID_MAX + 7) / 8];     /* Bit j von i:
                                          * j muss vor i gezeichnet werden */
-static sdword eyeX, eyeY, eyeZ;         /* Auge */
-static sdword midX, midY, midZ;         /* Punkt, auf den es schaut */
-static sdword eyeR;                     /* Abstand */
-static WWFixedAsDWord cA, sA, cT, sT;   /* Cosinus, Sinus: Drehung, Neigung */
-static sdword prMinX, prMaxX, prMinY, prMaxY;   /* Bildausschnitt */
-static sdword prNum, prDen;             /* Vergroesserung */
-static sword  prCx, prCy;               /* Bildmitte */
-static GStateHandle dgs;
+static sdword eyeXMm, eyeYMm, eyeZMm;         /* Auge */
+static sdword targetXMm, targetYMm, targetZMm;         /* Punkt, auf den es schaut */
+static sdword eyeDistanceMm;                     /* Abstand */
+static WWFixedAsDWord cameraAngleCos, cameraAngleSin, cameraTiltCos, cameraTiltSin;   /* Cosinus, Sinus: Drehung, Neigung */
+static sdword projectedMinX, projectedMaxX, projectedMinY, projectedMaxY;   /* Bildausschnitt */
+static sdword projectionScaleNum, projectionScaleDen;             /* Vergroesserung */
+static sword  projectionCenterX, projectionCenterY;               /* Bildmitte */
+static GStateHandle drawingGState;
 
 #pragma code_seg("DreiCode")
 
-/* Flaechenfarbe eines GState setzen */
+/* Flaechenfarbe eines GState setzen: colorIndex ist eine Farbe
+ * COLOR_..., shade ihre Helligkeit in Prozent (100 = voll).
+ * ReadObjectColor() liefert Rot, Gruen und Blau in rgbValues[0..2]. */
 static void
-AreaRGB(GStateHandle gs, byte c, word shade)
+SetAreaColorRgb(GStateHandle gState, byte colorIndex, word shade)
 {
-    byte q[3];
+    byte rgbValues[3];
 
-    GetColor(c, shade, q);
-    GrSetAreaColor(gs, CF_RGB, q[0], q[1], q[2]);
+    ReadObjectColor(colorIndex, shade, rgbValues);
+    GrSetAreaColor(gState, CF_RGB, rgbValues[0], rgbValues[1], rgbValues[2]);
 }
 
-/* Raumpunkt -> Projektion, noch ohne Vergroesserung */
+/* Raumpunkt (worldXMm, worldYMm, worldZMm) -> Projektion, noch ohne
+ * Vergroesserung: pointX und pointY sind Bildkoordinaten in
+ * PROJECTION_UNIT-Einheiten, Ursprung in der Blickrichtung. */
 static void
-Project(sdword x, sdword y, sdword z, sdword *px, sdword *py)
+ProjectPoint(sdword worldXMm, sdword worldYMm, sdword worldZMm, sdword *pointX, sdword *pointY)
 {
-    sdword r, f, d, h;
+    sdword rightMm, forwardMm, viewDistanceMm, upMm;
 
-    x -= midX;
-    y -= midY;
-    z -= midZ;
-    r = MulDir(x, cA) - MulDir(y, sA);          /* nach rechts */
-    f = MulDir(x, sA) + MulDir(y, cA);          /* zum Betrachter hin */
-    d = eyeR - MulDir(f, cT) - MulDir(z, sT);   /* Entfernung */
-    h = MulDir(z, cT) - MulDir(f, sT);          /* nach oben */
-    if (d < 50) d = 50;
-    *px = r * PROJ / d;
-    *py = -h * PROJ / d;
+    /* Erst auf den Zielpunkt beziehen, dann um die senkrechte Achse
+     * drehen (rightMm nach rechts, forwardMm zum Betrachter hin) und
+     * um die waagrechte Achse neigen (upMm nach oben,
+     * viewDistanceMm ist der Abstand zum Auge entlang der
+     * Blickrichtung). MultiplyByDirection() multipliziert mit
+     * Cosinus oder Sinus in Festkomma. */
+    worldXMm -= targetXMm;
+    worldYMm -= targetYMm;
+    worldZMm -= targetZMm;
+    rightMm = MultiplyByDirection(worldXMm, cameraAngleCos) - MultiplyByDirection(worldYMm, cameraAngleSin);          /* nach rechts */
+    forwardMm = MultiplyByDirection(worldXMm, cameraAngleSin) + MultiplyByDirection(worldYMm, cameraAngleCos);          /* zum Betrachter hin */
+    viewDistanceMm = eyeDistanceMm - MultiplyByDirection(forwardMm, cameraTiltCos) - MultiplyByDirection(worldZMm, cameraTiltSin);   /* Entfernung */
+    upMm = MultiplyByDirection(worldZMm, cameraTiltCos) - MultiplyByDirection(forwardMm, cameraTiltSin);          /* nach oben */
+    /* Punkte am oder hinter dem Auge wuerden durch 0 oder negativ
+     * teilen; 50 mm ist der kleinste zugelassene Abstand. Die
+     * Division durch den Abstand ist die perspektivische
+     * Verkleinerung: doppelt so weit, halb so gross. pointY waechst
+     * im Bild nach unten, darum das Minus. */
+    if (viewDistanceMm < 50) viewDistanceMm = 50;
+    *pointX = rightMm * PROJECTION_UNIT / viewDistanceMm;
+    *pointY = -upMm * PROJECTION_UNIT / viewDistanceMm;
 }
 
-/* Raumpunkt -> Bildpunkt */
+/* Raumpunkt -> Bildpunkt in screenPoint: Projektion auf die Bildmitte
+ * legen und mit projectionScaleNum / projectionScaleDen vergroessern
+ * (beides setzt SetCamera()). */
 static void
-Point3(sdword x, sdword y, sdword z, Point *p)
+ProjectToScreen(sdword worldXMm, sdword worldYMm, sdword worldZMm, Point *screenPoint)
 {
-    sdword px, py;
+    sdword pointX, pointY;
 
-    Project(x, y, z, &px, &py);
-    p->P_x = prCx + (sword) ((px - (prMinX + prMaxX) / 2) * prNum / prDen);
-    p->P_y = prCy + (sword) ((py - (prMinY + prMaxY) / 2) * prNum / prDen);
+    ProjectPoint(worldXMm, worldYMm, worldZMm, &pointX, &pointY);
+    screenPoint->P_x = projectionCenterX + (sword) ((pointX - (projectedMinX + projectedMaxX) / 2) * projectionScaleNum / projectionScaleDen);
+    screenPoint->P_y = projectionCenterY + (sword) ((pointY - (projectedMinY + projectedMaxY) / 2) * projectionScaleNum / projectionScaleDen);
 }
 
-/* Vieleck fuellen und umranden */
+/* Vieleck aus pointCount Punkten fuellen und umranden, in der Farbe
+ * colorIndex mit Helligkeit shade Prozent. Die Linienfarbe bleibt,
+ * wie sie der Aufrufer eingestellt hat. */
 static void
-Fill3(Point *q, word n, byte col, word shade)
+FillPolygon3d(Point *polygonPoints, word pointCount, byte colorIndex, word shade)
 {
-    AreaRGB(dgs, col, shade);
-    GrFillPolygon(dgs, ODD_EVEN, q, n);
-    GrDrawPolygon(dgs, q, n);
+    SetAreaColorRgb(drawingGState, colorIndex, shade);
+    GrFillPolygon(drawingGState, ODD_EVEN, polygonPoints, pointCount);
+    GrDrawPolygon(drawingGState, polygonPoints, pointCount);
 }
 
 /***********************************************************************
  *              Koerper zusammenstellen
  ***********************************************************************/
-/* Koerper aus einem Rechteck; x, y0, y1 in Blattkoordinaten (y abwaerts) */
-static Solid *
-BoxSolid(sdword xl, sdword yt, sdword xr, sdword yb, sdword d0, sdword d1)
+/* Koerper aus einem Rechteck; leftXMm, topYMm, rightXMm, bottomYMm in
+ * Blattkoordinaten (y abwaerts), backDepthMm und frontDepthMm die
+ * Tiefe von der Rueckwand her. Im Raum zeigt z nach oben, darum
+ * cornerZMm = -y. Die Ecken laufen gegen den Uhrzeigersinn, damit die
+ * Aussennormalen in CountSideVotes() und DrawSolid() stimmen. Der
+ * Aufrufer setzt danach Farben und gegebenenfalls catalogId; hier
+ * gilt erst einmal: kein Katalogstueck, keine eigene Oberseitenfarbe.
+ * Rueckgabe ist der neue Koerper in solids3d[]. */
+static Solid3d *
+MakeBoxSolid(sdword leftXMm, sdword topYMm, sdword rightXMm, sdword bottomYMm, sdword backDepthMm, sdword frontDepthMm)
 {
-    Solid *s = &solid[nSolid];
+    Solid3d *solid = &solids3d[solidCount];
 
-    s->x[0] = s->x[3] = (sword) xl;
-    s->x[1] = s->x[2] = (sword) xr;
-    s->z[0] = s->z[1] = (sword) -yb;
-    s->z[2] = s->z[3] = (sword) -yt;
-    s->y0 = (sword) d0;
-    s->y1 = (sword) d1;
-    s->id = NO_SYM;
-    s->top = C_NONE;
-    nSolid++;
-    return s;
+    solid->cornerXMm[0] = solid->cornerXMm[3] = (sword) leftXMm;
+    solid->cornerXMm[1] = solid->cornerXMm[2] = (sword) rightXMm;
+    solid->cornerZMm[0] = solid->cornerZMm[1] = (sword) -bottomYMm;
+    solid->cornerZMm[2] = solid->cornerZMm[3] = (sword) -topYMm;
+    solid->backYMm = (sword) backDepthMm;
+    solid->frontYMm = (sword) frontDepthMm;
+    solid->catalogId = NO_CATALOG_ID;
+    solid->topColor = COLOR_NONE;
+    solidCount++;
+    return solid;
 }
 
+/* Alle Koerper des Bildes zusammenstellen: erst die Bretter in voller
+ * Haustiefe, dann die Moebel. Setzt AnalysePlan() voraus (boards[],
+ * pieces[] und die Hausmasse). */
 static void
 CollectSolids(void)
 {
-    word   i, w, h, d;
-    Board  *b;
-    Piece  *p;
-    Solid  *s;
-    sdword nx, ny, len, half, y0;
+    word   i, pieceWidthMm, pieceHeightMm, pieceDepthMm;
+    Board  *board;
+    Piece  *piece;
+    Solid3d  *solid;
+    sdword thicknessOffsetXMm, thicknessOffsetYMm, boardLengthMm, halfThicknessMm, backDepthMm;
 
-    nSolid = 0;
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        half = b->th / 2;
-        if (b->dir == BD_HORIZ) {
-            s = BoxSolid(b->x0 - b->e0, b->y0 - half, b->x1 + b->e1, b->y0 + b->th - half, 0, depthMm);
-            s->top = C_FLOOR;
-            s->col = C_WOOD;
-        } else if (b->dir == BD_VERT) {
-            s = BoxSolid(b->x0 - half, b->y0 - b->e0, b->x0 + b->th - half, b->y1 + b->e1, 0, depthMm);
-            s->col = C_WALLP;
+    solidCount = 0;
+    /* Bretter: Die Brettmitte ist die Linie von (x0, y0) nach (x1, y1);
+     * der Koerper reicht je eine halbe Dicke zu beiden Seiten und an
+     * den Enden um die Zugaben weiter. */
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        halfThicknessMm = board->thickness / 2;
+        if (board->directionKind == BOARD_HORIZONTAL) {
+            solid = MakeBoxSolid(board->x0 - board->startAllowanceMm, board->y0 - halfThicknessMm, board->x1 + board->endAllowanceMm, board->y0 + board->thickness - halfThicknessMm, 0, houseDepthMm);
+            solid->topColor = COLOR_FLOOR;
+            solid->sideColor = COLOR_WOOD;
+        } else if (board->directionKind == BOARD_VERTICAL) {
+            solid = MakeBoxSolid(board->x0 - halfThicknessMm, board->y0 - board->startAllowanceMm, board->x0 + board->thickness - halfThicknessMm, board->y1 + board->endAllowanceMm, 0, houseDepthMm);
+            solid->sideColor = COLOR_WALLPAPER;
         } else {
-            /* Dach: um die halbe Dicke nach oben und unten versetzt */
-            len = BoardLen(b);
-            nx = (b->y1 - b->y0) * b->th / 2 / len;
-            ny = (b->x1 - b->x0) * b->th / 2 / len;
-            s = BoxSolid(0, 0, 0, 0, 0, depthMm);
-            s->x[0] = (sword) (b->x0 - nx); s->z[0] = (sword) -(b->y0 + ny);
-            s->x[1] = (sword) (b->x1 - nx); s->z[1] = (sword) -(b->y1 + ny);
-            s->x[2] = (sword) (b->x1 + nx); s->z[2] = (sword) -(b->y1 - ny);
-            s->x[3] = (sword) (b->x0 + nx); s->z[3] = (sword) -(b->y0 - ny);
-            s->col = s->top = C_ROOF;
+            /* Dach: Die vier Ecken liegen um die halbe Dicke senkrecht
+             * zur Brettlinie versetzt; der Versatz ist die gedrehte
+             * Richtung (dy, -dx) mal halber Dicke durch die Laenge. */
+            boardLengthMm = BoardLengthMm(board);
+            thicknessOffsetXMm = (board->y1 - board->y0) * board->thickness / 2 / boardLengthMm;
+            thicknessOffsetYMm = (board->x1 - board->x0) * board->thickness / 2 / boardLengthMm;
+            solid = MakeBoxSolid(0, 0, 0, 0, 0, houseDepthMm);
+            solid->cornerXMm[0] = (sword) (board->x0 - thicknessOffsetXMm); solid->cornerZMm[0] = (sword) -(board->y0 + thicknessOffsetYMm);
+            solid->cornerXMm[1] = (sword) (board->x1 - thicknessOffsetXMm); solid->cornerZMm[1] = (sword) -(board->y1 + thicknessOffsetYMm);
+            solid->cornerXMm[2] = (sword) (board->x1 + thicknessOffsetXMm); solid->cornerZMm[2] = (sword) -(board->y1 - thicknessOffsetYMm);
+            solid->cornerXMm[3] = (sword) (board->x0 + thicknessOffsetXMm); solid->cornerZMm[3] = (sword) -(board->y0 - thicknessOffsetYMm);
+            solid->sideColor = solid->topColor = COLOR_ROOF;
         }
     }
-    for (i = 0; furn3 && i < nPieces && nSolid < MAXSOLID; i++) {
-        p = &pieces[i];
+    /* Moebel, wenn gewuenscht und solange Platz in solids3d[] ist. */
+    for (i = 0; showFurniture3d && i < pieceCount && solidCount < SOLID_MAX; i++) {
+        piece = &pieces[i];
         /* Stromquelle, Schalter und Verteiler sitzen hinten am Haus */
-        if (syms[p->id].flags & (SF_POWER | SF_PART)) continue;
-        SymSize(p->id, &w, &h, &d);
-        if (d >= depthMm) d = depthMm - 1;
-        y0 = (syms[p->id].place == P_MID || syms[p->id].place == P_CEIL) ? (depthMm - d) / 2 : 0;
-        s = BoxSolid(p->x - p->w / 2, p->y - p->h / 2, p->x + (p->w + 1) / 2, p->y + p->h / 2,
-                     y0, y0 + d);
-        s->id = p->id;
-        s->col = syms[p->id].col;
-        if (syms[p->id].flags & SF_FLAT) {
+        if (catalogPieces[piece->catalogId].symbolFlags & (SYMBOL_FLAG_POWER | SYMBOL_FLAG_ELECTRIC_PART)) continue;
+        /* Tiefe aus dem Katalog, aber nie die ganze Haustiefe: 1 mm
+         * Luft zur Rueckwand, sonst verdeckt das Stueck sie ganz. */
+        CatalogPieceSize(piece->catalogId, &pieceWidthMm, &pieceHeightMm, &pieceDepthMm);
+        if (pieceDepthMm >= houseDepthMm) pieceDepthMm = houseDepthMm - 1;
+        /* Was mitten im Zimmer steht oder an der Decke haengt, sitzt
+         * mittig in der Tiefe; alles andere an der Rueckwand (0). */
+        backDepthMm = (catalogPieces[piece->catalogId].placeKind == PLACE_MIDDLE || catalogPieces[piece->catalogId].placeKind == PLACE_CEILING) ? (houseDepthMm - pieceDepthMm) / 2 : 0;
+        solid = MakeBoxSolid(piece->centerXMm - piece->widthMm / 2, piece->centerYMm - piece->heightMm / 2, piece->centerXMm + (piece->widthMm + 1) / 2, piece->centerYMm + piece->heightMm / 2,
+                     backDepthMm, backDepthMm + pieceDepthMm);
+        solid->catalogId = piece->catalogId;
+        solid->sideColor = catalogPieces[piece->catalogId].sideColor;
+        if (catalogPieces[piece->catalogId].symbolFlags & SYMBOL_FLAG_FLAT) {
             /* nur die Ansicht: ein duenner Koerper in der Mitte */
-            s->y0 = (sword) (y0 + d / 2);
-            s->y1 = s->y0 + 1;
+            solid->backYMm = (sword) (backDepthMm + pieceDepthMm / 2);
+            solid->frontYMm = solid->backYMm + 1;
         } else {
-            s->top = s->col;
+            solid->topColor = solid->sideColor;
         }
     }
 }
@@ -185,244 +226,304 @@ CollectSolids(void)
  *              keiner den anderen; eine Reihenfolge zu verlangen, wuerde
  *              dann nur zu Zirkelschluessen fuehren.
  ***********************************************************************/
-#define VOTE_FIRST  1           /* der erste Koerper zuerst */
-#define VOTE_SECOND 2
+#define VOTE_FIRST_SOLID  1           /* der erste Koerper zuerst */
+#define VOTE_SECOND_SOLID 2
 
-/* Ebenen durch die vier Kanten von a: liegt b ganz ausserhalb? */
+/* Ebenen durch die vier Kanten von firstSolid: Liegt secondSolid ganz
+ * ausserhalb einer Kante, trennt diese Ebene die Koerper, und die
+ * Seite des Auges entscheidet die Reihenfolge. Rueckgabe ist eine
+ * Bitmaske aus VOTE_FIRST_SOLID und VOTE_SECOND_SOLID. */
 static byte
-SideVotes(Solid *a, Solid *b)
+CountSideVotes(Solid3d *firstSolid, Solid3d *secondSolid)
 {
-    word   i, k;
-    sdword nx, nz, v, tol;
+    word   i, nextCornerIndex, secondCornerIndex;
+    sdword normalX, normalZ, sideValue, tolerance;
     byte   votes = 0;
 
     for (i = 0; i < 4; i++) {
-        k = (i + 1) & 3;
-        nx = (sdword) a->z[k] - a->z[i];        /* Normale nach aussen */
-        nz = (sdword) a->x[i] - a->x[k];
-        tol = (AbsL(nx) + AbsL(nz)) * 3;        /* 3 mm Spiel */
-        for (k = 0; k < 4; k++) {
-            v = ((sdword) b->x[k] - a->x[i]) * nx + ((sdword) b->z[k] - a->z[i]) * nz;
-            if (v < -tol) break;
+        nextCornerIndex = (i + 1) & 3;
+        normalX = (sdword) firstSolid->cornerZMm[nextCornerIndex] - firstSolid->cornerZMm[i];        /* Normale nach aussen */
+        normalZ = (sdword) firstSolid->cornerXMm[i] - firstSolid->cornerXMm[nextCornerIndex];
+        /* sideValue ist ein Skalarprodukt, also Abstand mal
+         * Normalenlaenge; die Toleranz von 3 mm Spiel wird darum mit
+         * der Normalenlaenge (|normalX| + |normalZ| als Naeherung)
+         * vervielfacht. So zaehlen fast beruehrende Koerper noch als
+         * getrennt. */
+        tolerance = (AbsoluteMm(normalX) + AbsoluteMm(normalZ)) * 3;        /* 3 mm Spiel */
+        for (secondCornerIndex = 0; secondCornerIndex < 4; secondCornerIndex++) {
+            sideValue = ((sdword) secondSolid->cornerXMm[nextCornerIndex] - firstSolid->cornerXMm[i]) * normalX + ((sdword) secondSolid->cornerZMm[nextCornerIndex] - firstSolid->cornerZMm[i]) * normalZ;
+            if (sideValue < -tolerance) break;
         }
-        if (k < 4) continue;                    /* trennt nicht */
-        v = (eyeX - a->x[i]) * nx + (eyeZ - a->z[i]) * nz;
-        votes |= (v > 0) ? VOTE_FIRST : VOTE_SECOND;
+        if (secondCornerIndex < 4) continue;                    /* eine Ecke liegt innen: trennt nicht */
+        sideValue = (eyeXMm - firstSolid->cornerXMm[i]) * normalX + (eyeZMm - firstSolid->cornerZMm[i]) * normalZ;
+        votes |= (sideValue > 0) ? VOTE_FIRST_SOLID : VOTE_SECOND_SOLID;
     }
     return votes;
 }
 
+/* Reihenfolge aus beiden Richtungen sammeln: CountSideVotes() prueft
+ * die Kanten des ersten Koerpers, der zweite Aufruf die des zweiten
+ * (dort ist secondSolid der erste, darum werden die Stimmen
+ * vertauscht uebernommen). Dazu die Trennung in der Tiefe: Endet ein
+ * Koerper vor dem Anfang des anderen (1 mm Spiel), entscheidet die
+ * Seite des Auges. */
 static sword
-MustPrecede(Solid *a, Solid *b)
+MustPrecede(Solid3d *firstSolid, Solid3d *secondSolid)
 {
-    byte votes, v;
+    byte votes, reverseVotes;
 
-    votes = SideVotes(a, b);
-    v = SideVotes(b, a);                        /* hier ist b der erste */
-    if (v & VOTE_FIRST)  votes |= VOTE_SECOND;
-    if (v & VOTE_SECOND) votes |= VOTE_FIRST;
-    if (a->y1 <= b->y0 + 1) votes |= (eyeY > b->y0) ? VOTE_FIRST : VOTE_SECOND;
-    if (b->y1 <= a->y0 + 1) votes |= (eyeY > a->y0) ? VOTE_SECOND : VOTE_FIRST;
-    if (votes == VOTE_FIRST) return 1;
-    if (votes == VOTE_SECOND) return -1;
+    votes = CountSideVotes(firstSolid, secondSolid);
+    reverseVotes = CountSideVotes(secondSolid, firstSolid);                        /* hier ist b der erste */
+    if (reverseVotes & VOTE_FIRST_SOLID)  votes |= VOTE_SECOND_SOLID;
+    if (reverseVotes & VOTE_SECOND_SOLID) votes |= VOTE_FIRST_SOLID;
+    if (firstSolid->frontYMm <= secondSolid->backYMm + 1) votes |= (eyeYMm > secondSolid->backYMm) ? VOTE_FIRST_SOLID : VOTE_SECOND_SOLID;
+    if (secondSolid->frontYMm <= firstSolid->backYMm + 1) votes |= (eyeYMm > firstSolid->backYMm) ? VOTE_SECOND_SOLID : VOTE_FIRST_SOLID;
+    if (votes == VOTE_FIRST_SOLID) return 1;
+    if (votes == VOTE_SECOND_SOLID) return -1;
     if (votes) return 0;
     /* sie durchdringen sich: was weiter vorn endet, kommt zuletzt */
-    return (a->y1 < b->y1) ? 1 : (a->y1 > b->y1) ? -1 : 0;
+    return (firstSolid->frontYMm < secondSolid->frontYMm) ? 1 : (firstSolid->frontYMm > secondSolid->frontYMm) ? -1 : 0;
 }
 
 /***********************************************************************
  *              Zeichnen
  ***********************************************************************/
-/* Ansicht eines Moebels auf die Vorderseite seines Koerpers malen */
+/* Ansicht eines Moebels auf die Vorderseite seines Koerpers malen: Die
+ * Elemente des Katalogs (Linien, Rechtecke, Ellipsen) stehen in
+ * Prozent von Breite und Hoehe und werden auf die Vorderseite
+ * (frontYMm) umgerechnet. ELEMENT_BOX ist nur der Umriss und wird
+ * uebergangen; ELEMENT_ACROSS sind Sprossen quer ueber das Element. */
 static void
-Face3(Solid *s)
+DrawSolidFace(Solid3d *solid)
 {
-    static const sbyte cs[12] = { 100, 87, 50, 0, -50, -87, -100, -87, -50, 0, 50, 87 };
-    const SymEl *e;
-    Point  q[12];
-    word   i, k;
-    sdword w = s->x[1] - s->x[0], h = s->z[2] - s->z[0], x0, z0, x1, z1, x;
+    /* Cosinus alle 30 Grad in Prozent, ganzzahlig statt mit
+     * Gleitkomma: 100, 87, 50, 0, ... Fuer die Ellipse ist der
+     * x-Anteil Halbbreite mal Cosinus, der z-Anteil Halbhoehe mal
+     * Sinus; der Sinus ist derselbe Wert um 9 Schritte (270 Grad)
+     * versetzt. Darum steht unten / 200: halbe Breite mal Prozent. */
+    static const sbyte cosinePercent[12] = { 100, 87, 50, 0, -50, -87, -100, -87, -50, 0, 50, 87 };
+    const PlanElement *element;
+    Point  polygonPoints[12];
+    word   i, muntinIndex;
+    sdword faceWidthMm = solid->cornerXMm[1] - solid->cornerXMm[0], faceHeightMm = solid->cornerZMm[2] - solid->cornerZMm[0], elementLeftXMm, elementUpperZMm, elementRightXMm, elementLowerZMm, acrossXMm;
 
-    for (e = syms[s->id].el; e->t != E_END; e++) {
-        if (e->t == E_BOX) continue;
-        x0 = s->x[0] + w * e->x1 / 100;
-        x1 = s->x[0] + w * e->x2 / 100;
-        z0 = s->z[2] - h * e->y1 / 100;
-        z1 = s->z[2] - h * e->y2 / 100;
-        if (e->t == E_LINE) {
-            Point3(x0, s->y1, z0, &q[0]);
-            Point3(x1, s->y1, z1, &q[1]);
-            GrDrawLine(dgs, q[0].P_x, q[0].P_y, q[1].P_x, q[1].P_y);
-        } else if (e->t == E_ACROSS) {
-            for (k = 1; k <= e->f; k++) {
-                x = x0 + (x1 - x0) * k / (e->f + 1);
-                Point3(x, s->y1, z0, &q[0]);
-                Point3(x, s->y1, z1, &q[1]);
-                GrDrawLine(dgs, q[0].P_x, q[0].P_y, q[1].P_x, q[1].P_y);
+    for (element = catalogPieces[solid->catalogId].elements; element->kind != ELEMENT_END; element++) {
+        if (element->kind == ELEMENT_BOX) continue;
+        /* Prozentwerte des Elements in mm auf der Vorderseite;
+         * elementUpperZMm gehoert zu y1 (oben), elementLowerZMm zu y2,
+         * weil z nach oben und y im Katalog nach unten zeigt. */
+        elementLeftXMm = solid->cornerXMm[0] + faceWidthMm * element->x1 / 100;
+        elementRightXMm = solid->cornerXMm[0] + faceWidthMm * element->x2 / 100;
+        elementUpperZMm = solid->cornerZMm[2] - faceHeightMm * element->y1 / 100;
+        elementLowerZMm = solid->cornerZMm[2] - faceHeightMm * element->y2 / 100;
+        if (element->kind == ELEMENT_LINE) {
+            ProjectToScreen(elementLeftXMm, solid->frontYMm, elementUpperZMm, &polygonPoints[0]);
+            ProjectToScreen(elementRightXMm, solid->frontYMm, elementLowerZMm, &polygonPoints[1]);
+            GrDrawLine(drawingGState, polygonPoints[0].P_x, polygonPoints[0].P_y, polygonPoints[1].P_x, polygonPoints[1].P_y);
+        } else if (element->kind == ELEMENT_ACROSS) {
+            for (muntinIndex = 1; muntinIndex <= element->fill; muntinIndex++) {
+                acrossXMm = elementLeftXMm + (elementRightXMm - elementLeftXMm) * muntinIndex / (element->fill + 1);
+                ProjectToScreen(acrossXMm, solid->frontYMm, elementUpperZMm, &polygonPoints[0]);
+                ProjectToScreen(acrossXMm, solid->frontYMm, elementLowerZMm, &polygonPoints[1]);
+                GrDrawLine(drawingGState, polygonPoints[0].P_x, polygonPoints[0].P_y, polygonPoints[1].P_x, polygonPoints[1].P_y);
             }
-        } else if (e->f == C_NONE) {
+        } else if (element->fill == COLOR_NONE) {
             continue;
-        } else if (e->t == E_ELL) {
+        } else if (element->kind == ELEMENT_ELLIPSE) {
             for (i = 0; i < 12; i++)
-                Point3((x0 + x1) / 2 + (x1 - x0) * cs[i] / 200, s->y1,
-                       (z0 + z1) / 2 + (z0 - z1) * cs[(i + 9) % 12] / 200, &q[i]);
-            Fill3(q, 12, e->f, 100);
+                ProjectToScreen((elementLeftXMm + elementRightXMm) / 2 + (elementRightXMm - elementLeftXMm) * cosinePercent[i] / 200, solid->frontYMm,
+                       (elementUpperZMm + elementLowerZMm) / 2 + (elementUpperZMm - elementLowerZMm) * cosinePercent[(i + 9) % 12] / 200, &polygonPoints[i]);
+            FillPolygon3d(polygonPoints, 12, element->fill, 100);
         } else {
-            Point3(x0, s->y1, z0, &q[0]);
-            Point3(x1, s->y1, z0, &q[1]);
-            Point3(x1, s->y1, z1, &q[2]);
-            Point3(x0, s->y1, z1, &q[3]);
-            Fill3(q, 4, e->f, 100);
+            ProjectToScreen(elementLeftXMm, solid->frontYMm, elementUpperZMm, &polygonPoints[0]);
+            ProjectToScreen(elementRightXMm, solid->frontYMm, elementUpperZMm, &polygonPoints[1]);
+            ProjectToScreen(elementRightXMm, solid->frontYMm, elementLowerZMm, &polygonPoints[2]);
+            ProjectToScreen(elementLeftXMm, solid->frontYMm, elementLowerZMm, &polygonPoints[3]);
+            FillPolygon3d(polygonPoints, 4, element->fill, 100);
         }
     }
 }
 
+/* Einen Koerper malen: die sichtbaren Seiten, dann die Vorderseite
+ * (bei Moebeln ihre Katalogansicht, bei Brettern die Schnittkante). */
 static void
-DrawSolid(Solid *s)
+DrawSolid(Solid3d *solid)
 {
-    word   i, k, shade;
-    sdword nx, nz;
-    Point  q[4];
-    byte   col;
+    word   i, nextCornerIndex, shade;
+    sdword normalX, normalZ;
+    Point  polygonPoints[4];
+    byte   sideColor;
 
     /* vier Seiten; nur bei echten Koerpern */
-    for (i = 0; i < 4 && s->y1 > s->y0 + 1; i++) {
-        k = (i + 1) & 3;
-        nx = (sdword) s->z[k] - s->z[i];
-        nz = (sdword) s->x[i] - s->x[k];
-        if ((eyeX - s->x[i]) * nx + (eyeZ - s->z[i]) * nz <= 0) continue;
-        Point3(s->x[i], s->y0, s->z[i], &q[0]);
-        Point3(s->x[k], s->y0, s->z[k], &q[1]);
-        Point3(s->x[k], s->y1, s->z[k], &q[2]);
-        Point3(s->x[i], s->y1, s->z[i], &q[3]);
-        /* oben hell, seitlich mittel, unten (Zimmerdecke) weiss */
-        col = s->col;
+    for (i = 0; i < 4 && solid->frontYMm > solid->backYMm + 1; i++) {
+        nextCornerIndex = (i + 1) & 3;
+        normalX = (sdword) solid->cornerZMm[nextCornerIndex] - solid->cornerZMm[i];
+        normalZ = (sdword) solid->cornerXMm[i] - solid->cornerXMm[nextCornerIndex];
+        /* Seite nur malen, wenn das Auge auf ihrer Aussenseite liegt:
+         * Skalarprodukt aus Blickrichtung und Aussennormale groesser
+         * als 0. */
+        if ((eyeXMm - solid->cornerXMm[i]) * normalX + (eyeZMm - solid->cornerZMm[i]) * normalZ <= 0) continue;
+        ProjectToScreen(solid->cornerXMm[i], solid->backYMm, solid->cornerZMm[i], &polygonPoints[0]);
+        ProjectToScreen(solid->cornerXMm[nextCornerIndex], solid->backYMm, solid->cornerZMm[nextCornerIndex], &polygonPoints[1]);
+        ProjectToScreen(solid->cornerXMm[nextCornerIndex], solid->frontYMm, solid->cornerZMm[nextCornerIndex], &polygonPoints[2]);
+        ProjectToScreen(solid->cornerXMm[i], solid->frontYMm, solid->cornerZMm[i], &polygonPoints[3]);
+        /* Oben hell, seitlich mittel, unten (Zimmerdecke) weiss: Eine
+         * Seite gilt als waagrecht, wenn ihre Normale mehr nach oben
+         * oder unten als zur Seite zeigt. Die Prozentwerte sind fest
+         * gewaehlte Helligkeiten; ihre Herkunft ist nicht
+         * dokumentiert. */
+
+        sideColor = solid->sideColor;
         shade = 88;
-        if (AbsL(nz) > AbsL(nx) / 2) {
+        if (AbsoluteMm(normalZ) > AbsoluteMm(normalX) / 2) {
             shade = 100;
-            if (nz > 0) { if (s->top != C_NONE) col = s->top; }
-            else if (s->id == NO_SYM) { col = C_WHT; shade = 94; }
+            if (normalZ > 0) { if (solid->topColor != COLOR_NONE) sideColor = solid->topColor; }
+            else if (solid->catalogId == NO_CATALOG_ID) { sideColor = COLOR_WHITE; shade = 94; }
         }
-        Fill3(q, 4, col, shade);
+        FillPolygon3d(polygonPoints, 4, sideColor, shade);
     }
-    if (s->id != NO_SYM) { Face3(s); return; }
-    for (i = 0; i < 4; i++) Point3(s->x[i], s->y1, s->z[i], &q[i]);
-    Fill3(q, 4, C_WOOD, 92);                    /* Schnittkante des Bretts */
+    if (solid->catalogId != NO_CATALOG_ID) { DrawSolidFace(solid); return; }
+    for (i = 0; i < 4; i++) ProjectToScreen(solid->cornerXMm[i], solid->frontYMm, solid->cornerZMm[i], &polygonPoints[i]);
+    FillPolygon3d(polygonPoints, 4, COLOR_WOOD, 92);                    /* Schnittkante des Bretts */
 }
 
-/* Rueckwand: Rechteck und unter jeder Dachschraege ein Dreieck */
+/* Rueckwand: Rechteck bis zur Traufe und unter jeder Dachschraege ein
+ * Viereck bis zur tieferen Dachkante, etwas dunkler. Die Linienmaske
+ * SDM_0 unterdrueckt die Umrandung, SDM_100 schaltet sie wieder ein. */
 static void
-DrawBack(void)
+DrawBackWall(void)
 {
     word   i;
-    Board  *b;
-    Point  q[4];
-    sdword low;
+    Board  *board;
+    Point  polygonPoints[4];
+    sdword lowerYMm;
 
-    GrSetLineMaskSys(dgs, SDM_0);
-    Point3(hX0, 0, -hEave, &q[0]);
-    Point3(hX1, 0, -hEave, &q[1]);
-    Point3(hX1, 0, -hY1, &q[2]);
-    Point3(hX0, 0, -hY1, &q[3]);
-    Fill3(q, 4, C_WALLP, 100);
-    for (i = 0; i < nBoards; i++) {
-        b = &boards[i];
-        if (b->dir != BD_SLANT) continue;
-        low = (b->y0 > b->y1) ? b->y0 : b->y1;
-        Point3(b->x0, 0, -b->y0, &q[0]);
-        Point3(b->x1, 0, -b->y1, &q[1]);
-        Point3(b->x1, 0, -low, &q[2]);
-        Point3(b->x0, 0, -low, &q[3]);
-        Fill3(q, 4, C_WALLP, 96);
+    GrSetLineMaskSys(drawingGState, SDM_0);
+    ProjectToScreen(houseMinXMm, 0, -houseEaveYMm, &polygonPoints[0]);
+    ProjectToScreen(houseMaxXMm, 0, -houseEaveYMm, &polygonPoints[1]);
+    ProjectToScreen(houseMaxXMm, 0, -houseMaxYMm, &polygonPoints[2]);
+    ProjectToScreen(houseMinXMm, 0, -houseMaxYMm, &polygonPoints[3]);
+    FillPolygon3d(polygonPoints, 4, COLOR_WALLPAPER, 100);
+    for (i = 0; i < boardCount; i++) {
+        board = &boards[i];
+        if (board->directionKind != BOARD_SLANTED) continue;
+        lowerYMm = (board->y0 > board->y1) ? board->y0 : board->y1;
+        ProjectToScreen(board->x0, 0, -board->y0, &polygonPoints[0]);
+        ProjectToScreen(board->x1, 0, -board->y1, &polygonPoints[1]);
+        ProjectToScreen(board->x1, 0, -lowerYMm, &polygonPoints[2]);
+        ProjectToScreen(board->x0, 0, -lowerYMm, &polygonPoints[3]);
+        FillPolygon3d(polygonPoints, 4, COLOR_WALLPAPER, 96);
     }
-    GrSetLineMaskSys(dgs, SDM_100);
+    GrSetLineMaskSys(drawingGState, SDM_100);
 }
 
-/* Auge und Bildausschnitt festlegen */
+/* Auge und Bildausschnitt festlegen: fieldWidth und fieldHeight sind
+ * das Zeichenfeld in Punkten. Drehung (viewAngle3d) und Neigung
+ * (viewTilt3d) kommen aus dem Fenster, in Grad. */
 static void
-SetCamera(word w, word h)
+SetCamera(word fieldWidth, word fieldHeight)
 {
-    word   k;
-    sdword px, py;
-    WWFixedAsDWord a = MakeWWFixed((ang3 < 0) ? 360 + ang3 : ang3);
+    word   cornerIndex;
+    sdword pointX, pointY;
+    WWFixedAsDWord angleFixed = MakeWWFixed((viewAngle3d < 0) ? 360 + viewAngle3d : viewAngle3d);
 
-    cA = GrQuickCosine(a);
-    sA = GrQuickSine(a);
-    cT = GrQuickCosine(MakeWWFixed(tilt3));
-    sT = GrQuickSine(MakeWWFixed(tilt3));
-    midX = (hX0 + hX1) / 2;
-    midY = depthMm / 2;
-    midZ = -(hY0 + hY1) / 2;
-    eyeR = ((hX1 - hX0) + (hY1 - hY0)) * 3 / 2 + depthMm * 2;
-    eyeX = midX + MulDir(MulDir(eyeR, cT), sA);
-    eyeY = midY + MulDir(MulDir(eyeR, cT), cA);
-    eyeZ = midZ + MulDir(eyeR, sT);
-    prMinX = prMinY = 0x7fffffff;
-    prMaxX = prMaxY = -0x7fffffff;
-    for (k = 0; k < 8; k++) {                   /* Ecken des Umrisses */
-        Project((k & 1) ? hX0 : hX1, (k & 2) ? 0 : depthMm, (k & 4) ? -hY0 : -hY1, &px, &py);
-        if (px < prMinX) prMinX = px;
-        if (px > prMaxX) prMaxX = px;
-        if (py < prMinY) prMinY = py;
-        if (py > prMaxY) prMaxY = py;
+    cameraAngleCos = GrQuickCosine(angleFixed);
+    cameraAngleSin = GrQuickSine(angleFixed);
+    cameraTiltCos = GrQuickCosine(MakeWWFixed(viewTilt3d));
+    cameraTiltSin = GrQuickSine(MakeWWFixed(viewTilt3d));
+    /* Zielpunkt ist die Hausmitte; das Auge steht um eyeDistanceMm
+     * davor und darueber. Der Abstand waechst mit Hausbreite, -hoehe
+     * und -tiefe, damit das ganze Haus ins Bild passt; die Faktoren
+     * 3/2 und 2 sind fest gewaehlt, Herkunft nicht dokumentiert. */
+    targetXMm = (houseMinXMm + houseMaxXMm) / 2;
+    targetYMm = houseDepthMm / 2;
+    targetZMm = -(houseMinYMm + houseMaxYMm) / 2;
+    eyeDistanceMm = ((houseMaxXMm - houseMinXMm) + (houseMaxYMm - houseMinYMm)) * 3 / 2 + houseDepthMm * 2;
+    eyeXMm = targetXMm + MultiplyByDirection(MultiplyByDirection(eyeDistanceMm, cameraTiltCos), cameraAngleSin);
+    eyeYMm = targetYMm + MultiplyByDirection(MultiplyByDirection(eyeDistanceMm, cameraTiltCos), cameraAngleCos);
+    eyeZMm = targetZMm + MultiplyByDirection(eyeDistanceMm, cameraTiltSin);
+    projectedMinX = projectedMinY = 0x7fffffff;
+    projectedMaxX = projectedMaxY = -0x7fffffff;
+    /* Die 8 Ecken des Hausumrisses projizieren (die Bits von
+     * cornerIndex waehlen links/rechts, hinten/vorn, oben/unten) und
+     * den Bildausschnitt als kleinsten und groessten Wert merken. */
+    for (cornerIndex = 0; cornerIndex < 8; cornerIndex++) {                   /* Ecken des Umrisses */
+        ProjectPoint((cornerIndex & 1) ? houseMinXMm : houseMaxXMm, (cornerIndex & 2) ? 0 : houseDepthMm, (cornerIndex & 4) ? -houseMinYMm : -houseMaxYMm, &pointX, &pointY);
+        if (pointX < projectedMinX) projectedMinX = pointX;
+        if (pointX > projectedMaxX) projectedMaxX = pointX;
+        if (pointY < projectedMinY) projectedMinY = pointY;
+        if (pointY > projectedMaxY) projectedMaxY = pointY;
     }
-    prCx = w / 2;
-    prCy = h / 2;
-    /* das engere der beiden Masse bestimmt die Vergroesserung */
-    if ((prMaxX - prMinX) * (h - 12) > (prMaxY - prMinY) * (w - 12)) {
-        prNum = w - 12;
-        prDen = prMaxX - prMinX;
+    projectionCenterX = fieldWidth / 2;
+    projectionCenterY = fieldHeight / 2;
+    /* Das engere der beiden Masse bestimmt die Vergroesserung, damit
+     * nichts abgeschnitten wird; 12 Punkte Rand bleiben frei (je 6
+     * an beiden Seiten). Verglichen wird kreuzweise multipliziert
+     * statt mit Bruechen. */
+
+    if ((projectedMaxX - projectedMinX) * (fieldHeight - 12) > (projectedMaxY - projectedMinY) * (fieldWidth - 12)) {
+        projectionScaleNum = fieldWidth - 12;
+        projectionScaleDen = projectedMaxX - projectedMinX;
     } else {
-        prNum = h - 12;
-        prDen = prMaxY - prMinY;
+        projectionScaleNum = fieldHeight - 12;
+        projectionScaleDen = projectedMaxY - projectedMinY;
     }
-    if (prDen < 1) prDen = 1;
+    if (projectionScaleDen < 1) projectionScaleDen = 1;
 }
 
 /***********************************************************************
- *              Draw3D
+ *              DrawView3d
  ***********************************************************************
- * ZWECK:       Haus in ein Feld von w x h Punkten zeichnen. Setzt
- *              Analyse() voraus.
+ * ZWECK:       Haus in ein Feld von fieldWidth x fieldHeight Punkten
+ *              zeichnen. Setzt AnalysePlan() voraus.
+ * VORGEHEN:    Rueckwand zuerst, dann die Koerper in einer Reihenfolge,
+ *              die MustPrecede() fuer jedes Paar festlegt:
+ *              mustDrawBefore[i] ist eine Bitliste der Koerper, die vor
+ *              i kommen muessen (Byte i >> 3, Bit i & 7). Gezeichnet
+ *              wird immer ein Koerper, vor dem nichts Offenes mehr
+ *              kommt.
  ***********************************************************************/
 static void
-Draw3D(GStateHandle gs, word w, word h)
+DrawView3d(GStateHandle gState, word fieldWidth, word fieldHeight)
 {
-    static byte drawn[MAXSOLID];
-    word   i, j, step, pick;
-    sword  r;
+    static byte drawn[SOLID_MAX];
+    word   i, j, step, pickedIndex;
+    sword  precedence;
 
-    if (!nBoards) return;
-    dgs = gs;
+    if (!boardCount) return;
+    drawingGState = gState;
     CollectSolids();
-    SetCamera(w, h);
-    GrSetLineWidth(gs, 0);
-    GrSetAreaMaskSys(gs, SDM_100);
-    GrSetLineMaskSys(gs, SDM_100);
-    GrSetLineColor(gs, CF_RGB, 70, 60, 50);
-    DrawBack();
+    SetCamera(fieldWidth, fieldHeight);
+    GrSetLineWidth(gState, 0);
+    GrSetAreaMaskSys(gState, SDM_100);
+    GrSetLineMaskSys(gState, SDM_100);
+    /* Haarlinie in dunklem Braun fuer alle Umrandungen. */
+    GrSetLineColor(gState, CF_RGB, 70, 60, 50);
+    DrawBackWall();
 
-    memset(before, 0, sizeof(before));
+    /* Reihenfolge fuer alle Paare eintragen: precedence 1 heisst, der
+     * erste Koerper (i) kommt vor dem zweiten (j), -1 umgekehrt. */
+    memset(mustDrawBefore, 0, sizeof(mustDrawBefore));
     memset(drawn, 0, sizeof(drawn));
-    for (i = 0; i < nSolid; i++)
+    for (i = 0; i < solidCount; i++)
         for (j = 0; j < i; j++) {
-            r = MustPrecede(&solid[i], &solid[j]);
-            if (r > 0) before[j][i >> 3] |= 1 << (i & 7);
-            if (r < 0) before[i][j >> 3] |= 1 << (j & 7);
+            precedence = MustPrecede(&solids3d[i], &solids3d[j]);
+            if (precedence > 0) mustDrawBefore[j][i >> 3] |= 1 << (i & 7);
+            if (precedence < 0) mustDrawBefore[i][j >> 3] |= 1 << (j & 7);
         }
-    for (step = 0; step < nSolid; step++) {
+    for (step = 0; step < solidCount; step++) {
         /* ein Koerper, vor dem nichts Offenes mehr kommt; verdecken sich
          * mehrere im Kreis, der erste offene */
-        pick = MAXSOLID;
-        for (i = 0; i < nSolid; i++) {
+        pickedIndex = SOLID_MAX;
+        for (i = 0; i < solidCount; i++) {
             if (drawn[i]) continue;
-            if (pick == MAXSOLID) pick = i;
-            for (j = 0; j < nSolid; j++)
-                if (!drawn[j] && (before[i][j >> 3] & (1 << (j & 7)))) break;
-            if (j == nSolid) { pick = i; break; }
+            if (pickedIndex == SOLID_MAX) pickedIndex = i;
+            for (j = 0; j < solidCount; j++)
+                if (!drawn[j] && (mustDrawBefore[i][j >> 3] & (1 << (j & 7)))) break;
+            if (j == solidCount) { pickedIndex = i; break; }
         }
-        drawn[pick] = 1;
-        DrawSolid(&solid[pick]);
+        drawn[pickedIndex] = 1;
+        DrawSolid(&solids3d[pickedIndex]);
     }
 }
 
@@ -431,16 +532,17 @@ Draw3D(GStateHandle gs, word w, word h)
  ***********************************************************************/
 @method GDreiClass, MSG_VIS_RECALC_SIZE
 {
-    return MAKE_SIZE_DWORD(DREI_W, DREI_H);
+    return MAKE_SIZE_DWORD(VIEW3D_WIDTH, VIEW3D_HEIGHT);
 }
 
 @method GDreiClass, MSG_VIS_DRAW
 {
-    if (gBody && Analyse()) Draw3D(gstate, DREI_W, DREI_H);
+    if (activeBody && AnalysePlan()) DrawView3d(gstate, VIEW3D_WIDTH, VIEW3D_HEIGHT);
 }
 
+/* 3D-Fenster neu zeichnen lassen (MSG_VIS_DRAW kommt dann von GEOS). */
 static void
-Redraw3D(void)
+RedrawView3d(void)
 {
     @send GPDContent::MSG_VIS_INVALIDATE();
 }
@@ -448,19 +550,21 @@ Redraw3D(void)
 /* Fenster oeffnen; war es schon offen, neu zeichnen */
 @method GProcessClass, MSG_GP_OPEN_3D
 {
-    if (!gBody) return;
-    if (!Analyse()) { Tell(@StrEmpty); return; }
+    if (!activeBody) return;
+    if (!AnalysePlan()) { ShowMessage(@StrEmpty); return; }
     @call GP3DDialog::MSG_GEN_INTERACTION_INITIATE();
-    Redraw3D();
+    RedrawView3d();
 }
 
-@method GProcessClass, MSG_GP_3D_REDRAW { Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_REDRAW { RedrawView3d(); }
 
 /* Knoepfe "links" und "rechts": 10 Grad weiter, hoechstens 60 Grad */
-@method GProcessClass, MSG_GP_3D_LEFT  { if (ang3 > -60) ang3 -= 10; Redraw3D(); }
-@method GProcessClass, MSG_GP_3D_RIGHT { if (ang3 < 60) ang3 += 10; Redraw3D(); }
-@method GProcessClass, MSG_GP_3D_TILT  { tilt3 = selection; Redraw3D(); }
-@method GProcessClass, MSG_GP_3D_OPTS  { furn3 = (selectedBooleans != 0); Redraw3D(); }
+@method GProcessClass, MSG_GP_3D_LEFT  { if (viewAngle3d > -60) viewAngle3d -= 10; RedrawView3d(); }
+@method GProcessClass, MSG_GP_3D_RIGHT { if (viewAngle3d < 60) viewAngle3d += 10; RedrawView3d(); }
+/* Neigung und Moebel-Schalter: selection und selectedBooleans liefert
+ * das ausloesende Oberflaechenobjekt mit der Nachricht. */
+@method GProcessClass, MSG_GP_3D_TILT  { viewTilt3d = selection; RedrawView3d(); }
+@method GProcessClass, MSG_GP_3D_OPTS  { showFurniture3d = (selectedBooleans != 0); RedrawView3d(); }
 
 /***********************************************************************
  *              MSG_GP_3D_INSERT
@@ -474,42 +578,46 @@ Redraw3D(void)
  ***********************************************************************/
 @method GProcessClass, MSG_GP_3D_INSERT
 {
-    VMFileHandle  file;
-    VMBlockHandle vb;
-    GStateHandle  gs;
-    GrObjInitializeData gi;
-    FPt   c;
-    optr  obj;
+    VMFileHandle  vmFile;
+    VMBlockHandle vmBlock;
+    GStateHandle  gStringState;
+    GrObjInitializeData initializeData;
+    FixedPoint   visibleCenter;
+    optr  pictureObject;
 
-    if (!gBody) return;
-    if (!Analyse()) { Tell(@StrEmpty); return; }
-    file = (VMFileHandle) MemGetInfo(OptrToHandle(gBody), MGIT_OWNER_OR_VM_FILE_HANDLE);
-    gs = GrCreateGString(file, GST_VMEM, &vb);
-    GrApplyScale(gs, 0x4000, 0x4000);           /* 1/4 */
-    Draw3D(gs, PIC_W * 4, PIC_H * 4);
-    GrEndGString(gs);
-    GrDestroyGString(gs, 0, GSKT_LEAVE_DATA);
+    if (!activeBody) return;
+    if (!AnalysePlan()) { ShowMessage(@StrEmpty); return; }
+    /* Die GString-Daten muessen in derselben VM-Datei liegen wie das
+     * Blatt, sonst gehen sie beim Speichern verloren. */
+    vmFile = (VMFileHandle) MemGetInfo(OptrToHandle(activeBody), MGIT_OWNER_OR_VM_FILE_HANDLE);
+    gStringState = GrCreateGString(vmFile, GST_VMEM, &vmBlock);
+    GrApplyScale(gStringState, 0x4000, 0x4000);           /* 1/4 in 16.16-Festkomma */
+    DrawView3d(gStringState, PICTURE_WIDTH * 4, PICTURE_HEIGHT * 4);
+    GrEndGString(gStringState);
+    GrDestroyGString(gStringState, 0, GSKT_LEAVE_DATA);
 
-    VisibleCenter(&c);
-    UndoBegin(@UndoDrei);
-    MakeBegin();
-    Deselect();
-    obj = @call gBody::MSG_GB_INSTANTIATE_GROBJ((ClassStruct *) &GStringClass);
-    memset(&gi, 0, sizeof(gi));
-    gi.GOID_position.PDF_x.DWF_int = (sword) IntegerOf(c.x) - PIC_W / 2;
-    gi.GOID_position.PDF_y.DWF_int = (sword) IntegerOf(c.y) - PIC_H / 2;
-    WW(gi.GOID_width) = MakeWWFixed(PIC_W);
-    WW(gi.GOID_height) = MakeWWFixed(PIC_H);
-    @call obj::MSG_GO_INITIALIZE(&gi);
-    @call obj::MSG_GSO_SET_GSTRING(0, vb);      /* 0: schon in dieser Datei */
+    /* Bildobjekt in der Mitte des sichtbaren Ausschnitts anlegen, in
+     * einem Rueckgaengig-Schritt und gleich markiert. */
+    VisibleCenter(&visibleCenter);
+    BeginUndoChain(@UndoDrei);
+    BeginMakeGroup();
+    DeselectAllShapes();
+    pictureObject = @call activeBody::MSG_GB_INSTANTIATE_GROBJ((ClassStruct *) &GStringClass);
+    memset(&initializeData, 0, sizeof(initializeData));
+    initializeData.GOID_position.PDF_x.DWF_int = (sword) IntegerOf(visibleCenter.x) - PICTURE_WIDTH / 2;
+    initializeData.GOID_position.PDF_y.DWF_int = (sword) IntegerOf(visibleCenter.y) - PICTURE_HEIGHT / 2;
+    FixedAsDWord(initializeData.GOID_width) = MakeWWFixed(PICTURE_WIDTH);
+    FixedAsDWord(initializeData.GOID_height) = MakeWWFixed(PICTURE_HEIGHT);
+    @call pictureObject::MSG_GO_INITIALIZE(&initializeData);
+    @call pictureObject::MSG_GSO_SET_GSTRING(0, vmBlock);      /* 0: schon in dieser Datei */
     /* Flaeche nicht durchsichtig, sonst fuellt der GString nichts */
-    SetStyle(obj, C_WHT, C_BLK, HAIRLINE, LE_BUTTCAP, 0, 0);
-    @call obj::MSG_GO_NOTIFY_GROBJ_VALID();
-    @call gBody::MSG_GB_ADD_GROBJ_THEN_DRAW(obj, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
-    MakeEnd();
-    UndoEnd();
-    SetTool(T_NONE);                            /* gleich verschieben koennen */
-    @call obj::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
+    ApplyLineStyle(pictureObject, COLOR_WHITE, COLOR_BLACK, HAIRLINE, LE_BUTTCAP, 0, 0);
+    @call pictureObject::MSG_GO_NOTIFY_GROBJ_VALID();
+    @call activeBody::MSG_GB_ADD_GROBJ_THEN_DRAW(pictureObject, GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+    EndMakeGroup();
+    EndUndoChain();
+    SetCurrentTool(TOOL_NONE);                            /* gleich verschieben koennen */
+    @call pictureObject::MSG_GO_BECOME_SELECTED(HUM_MANUAL);
 }
 
 #pragma code_seg()
