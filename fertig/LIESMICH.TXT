@@ -1,4 +1,4 @@
-PUPPENSTUBE 1.0 FÜR FREEGEOS
+PUPPENSTUBE 1.0.4 FÜR FREEGEOS
 ============================
 
 Puppenstuben planen und bauen: vom Plan über Zuschnitt, Bauanleitung,
@@ -28,4 +28,8 @@ GUT ZU WISSEN
   Zum Drucken in A4 im Druckdialog unter Optionen das Papier wählen.
   Nie Netzspannung (230 V) ins Puppenhaus führen.
 
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
+
 2026 (c) Johannes Möller, Syhra - Apache-2.0
+
+HILFE: PUPPENH.000 (Puppenstube Hilfe) aus fertig\ nach USERDATA\HELP kopieren, F1 oeffnet die Hilfe.
