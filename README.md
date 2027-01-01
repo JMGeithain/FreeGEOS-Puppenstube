@@ -105,7 +105,7 @@ Info-Fenster ergänzt: „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claud
 
 ## Echte GeoWrite-Hilfe (25. Dezember 2026)
 
-Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei `fertig/PUPPENH.000` („Puppenstube Hilfe“) erzeugt (Berkeley-Systemschrift, Umlaute korrekt). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie. Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.
+Aus `hilfe/puppenstube.txt` wurde die compilierte Hilfedatei `fertig/PUPPENH.000` („Puppenstube Hilfe“) erzeugt (mit `tools/hilfe.py`; Inhaltsverzeichnis mit blauen Pfeilen). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie. Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.
 
 ## Sprechende Namen 1.0.1 (27. Dezember 2026)
 
